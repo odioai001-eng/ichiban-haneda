@@ -44,7 +44,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- v20261123-6 -->
+<!-- v20261130-1 -->
 <title>イチバン羽田チームアプリ</title>
 <link rel="apple-touch-icon" href="https://odioai001-eng.github.io/ichiban-haneda/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1655,7 +1655,7 @@ const FIREBASE_CONFIG = {
 };
 // 修正をpushしても、アプリを起動しっぱなしだと古いプログラムのまま動き続けてしまうため、
 // サーバー側のこの値が変わったら「更新があります」バナーで気づけるようにする
-const APP_BUILD='20261123-6';
+const APP_BUILD='20261130-1';
 // 各自のスマホが計算して送る「本日・今月の売上」（team_sales）の計算方法の版。計算方法を直したときだけ上げる。
 // 1 = 月末に始めた夜勤の売上が今月に混ざる／本日に前の営業日の売上が出る不具合が残っていた版（calcVerを送らない）
 // 2 = それらを直した版。仲間の画面は、各自のスマホが送った値をそのまま表示するため、更新していないスマホの値は、
@@ -2018,7 +2018,7 @@ loadSettings(); renderDests(); renderCPs(); renderSpotRow(); renderWaitHistory()
   // 絞り込み直すだけ（通信は発生しない）なので、1分おきに再描画し直すことで、
   // 区切りをまたいだら他人の操作を待たずに自動的に消えるようにする
   setInterval(renderRankTodayGroup,60000);
-  // 今月のランキングも同じ。月が替わった瞬間に、前月の値のままの行を0に切り替える（通信は発生しない）
+  // 今月のランキングも同じ。月が替わる時刻（1日の朝9:00）になったら、前月の値のままの行を0に切り替える（通信は発生しない）
   setInterval(renderRankMonthGroup,60000);
   // 同じ端末で複数タブ・ウィンドウを開いていた場合、あるタブで退勤しても
   // 開きっぱなしの別タブは「出勤中」のまま5秒おきに位置情報を送信し続けてしまい、
@@ -4370,7 +4370,7 @@ async function confirmSalesRankingReset(){
     // 「その月のリセット済み」の記録は、実際にリセットした時にだけ付ける（以前は案内を
     // 出した時点で付けていたため、キャンセルするとその月は二度と案内されなかった）
     if(flagKey)db.ref('team_config/last_sales_reset_month').set(flagKey).catch(err=>console.error('last_sales_reset_month set failed',err));
-    toast(n?`🔄 売り上げランキングをリセットしました（${n}人）`:'ℹ️ リセットが必要な行はありませんでした（月が替わると、自動で0になります）');
+    toast(n?`🔄 売り上げランキングをリセットしました（${n}人）`:'ℹ️ リセットが必要な行はありませんでした（月が替わる1日の朝9:00に、自動で0になります）');
   }catch(e){
     console.error('confirmSalesRankingReset failed',e);
     toast('⚠️ リセットに失敗しました。通信状況を確認してください');
@@ -6616,15 +6616,25 @@ function renderRankTodayGroup(){
     +'<button class="btn btn-g" onclick="leaveGroupRanking(\'today\')" style="flex:1;font-size:11px">🔒 退出する</button>'
     +'</div>';
 }
+// 今月のランキングで「月が替わる」時刻は、毎月1日の朝9:00（営業日の区切り・月次リセットの案内・納金額の月初リセットと同じ
+// MONTH_RESET_START_HOUR）。1日の0:00〜9:00は、まだ前の月のランキングとして表示する（月末に始めた夜勤の人が朝に退勤するまで、
+// 前月の数字が見え続ける）。表示する月は、今の時刻から9時間引いた時刻の月で決める（9:00ちょうどから新しい月）
+function rankingMonthKeyOf(d){return monthKeyOf(new Date((d||new Date()).getTime()-MONTH_RESET_START_HOUR*3600*1000));}
 // 今月のランキングに出す、1人分の値。各自の今月の売上・出勤日数（team_sales）は、その人の端末が
 // アプリを開いた時などに新しい月の値へ書き換えるため、月が替わっても、その人がアプリを開くまでは
 // Firebase上に前月の値がそのまま残る。以前はそれを「今月」として表示し続けていたので、
-// 月（monthKey）が今月より前の行は、新しい月にまだ出勤していない人として、今月分は0にして表示する。
-// 月をまたぐ夜勤（月末に始めた出勤）の分は、シフトを始めた月＝前月の分として数えるため、今月分は0でよい
+// 月（monthKey）が表示する月より前の行は、新しい月にまだ出勤していない人として、今月分は0にして表示する。
+// 月をまたぐ夜勤（月末に始めた出勤）の分は、シフトを始めた月＝前月の分として数えるため、今月分は0でよい。
+// 逆に、1日の0:00〜9:00のうちに、その人のスマホが新しい月の値へ書き換えた場合（アプリを開いた時など）は、
+// 9:00までは前月を表示するため、スマホが残した前月の確定値（prevMonth）を表示する（前月に記録が無い人は0）
 function monthSalesEntryForNow(d,nowDate){
-  const calKey=monthKeyOf(nowDate||new Date());
+  const rankKey=rankingMonthKeyOf(nowDate);
   const entryKey=d.monthKey||(d.ts?monthKeyOf(new Date(d.ts)):null);
-  if(entryKey&&entryKey<calKey)return Object.assign({},d,{monthFare:0,monthFareForAvg:0,monthDays:0,_staleMonth:true});
+  if(entryKey&&entryKey<rankKey)return Object.assign({},d,{monthFare:0,monthFareForAvg:0,monthDays:0,_staleMonth:true});
+  if(entryKey&&entryKey>rankKey){
+    const pm=d.prevMonth&&d.prevMonth.monthKey===rankKey?d.prevMonth:null;
+    return Object.assign({},d,{monthFare:pm?(pm.monthFare||0):0,monthFareForAvg:pm?(pm.monthFareForAvg!=null?pm.monthFareForAvg:(pm.monthFare||0)):0,monthDays:pm?(pm.monthDays||0):0});
+  }
   return d;
 }
 // ③ 今月の売り上げランキング（グループ・送先売上の合計）
@@ -6679,6 +6689,8 @@ async function editTeamMemberMonthSales(uid,name){
   if(!isSelf&&!isAdmin){toast('⚠️ 管理者のみ他の人の記録を修正できます');return;}
   if(isSelf&&!isRankingOptedIn()){toast('⚠️ グループランキングに未参加です');return;}
   if(!db){toast('⚠️ Firebase未接続');return;}
+  // 1日の0:00〜9:00は、まだ前月のランキングを表示している。その間に修正すると、画面に出ている月と、保存する月が食い違うため、9:00になってから行う
+  if(monthKeyOf(new Date())!==rankingMonthKeyOf()){toast('⚠️ 月が替わる朝9:00までは、前月のランキングを表示しています。9:00になってから修正してください');return;}
   const stored=(teamSales&&teamSales[uid])||{};
   // 月が替わってもその人が新しい月の値に書き換えていない間は、画面では今月分0と表示しているため、
   // 修正の基準も0にそろえる（前月の値を基準にすると、修正後の値が画面と食い違う）
