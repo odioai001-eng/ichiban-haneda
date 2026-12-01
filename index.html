@@ -44,7 +44,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- v20261201-1 -->
+<!-- v20261201-2 -->
 <title>イチバン羽田チームアプリ</title>
 <link rel="apple-touch-icon" href="https://odioai001-eng.github.io/ichiban-haneda/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1665,7 +1665,7 @@ const FIREBASE_CONFIG = {
 };
 // 修正をpushしても、アプリを起動しっぱなしだと古いプログラムのまま動き続けてしまうため、
 // サーバー側のこの値が変わったら「更新があります」バナーで気づけるようにする
-const APP_BUILD='20261201-1';
+const APP_BUILD='20261201-2';
 // 各自のスマホが計算して送る「本日・今月の売上」（team_sales）の計算方法の版。計算方法を直したときだけ上げる。
 // 1 = 月末に始めた夜勤の売上が今月に混ざる／本日に前の営業日の売上が出る不具合が残っていた版（calcVerを送らない）
 // 2 = それらを直した版。仲間の画面は、各自のスマホが送った値をそのまま表示するため、更新していないスマホの値は、
@@ -1702,6 +1702,7 @@ let currentTileKey='osm',tileLayer=null;
 // 1分の猶予でも一時的な圏外・GPS不調による誤消滅は起きにくい
 const PEER_ALIVE_MS=60*1000;
 let peerMarkers={},waitInterval=null,waitStart=null,waitSec=0,arrivalAutoTimer=null;
+let waitStartFromOtherPlace=false; // 画面の待機タイマーが、プール・乗り場ではない場所（出庫・納金事務所など）の到着で自動で始まったものか（waitTimerOriginTs参照）
 let dutyStart=null,dutyInterval=null,myLat=null,myLng=null,myAccuracy=null;
 // 地図表示・仲間への位置共有だけに使う「平滑化した位置」。乗り場の出発・到着
 // 判定（checkGeofences）はこれとは別に、これまでどおり生のmyLat/myLngを
@@ -2869,6 +2870,14 @@ function currentPoolWait(){
 // （タイマーが実際に動いているか）が唯一かつ正確な判定材料になる
 function myActiveWaitInfo(){
   return currentPoolWait()||((waitInterval&&waitStart)?{spot:null,waitStart,mins:Math.max(0,Math.floor((Date.now()-waitStart)/60000))}:null);
+}
+// 画面の待機タイマー（⏱待機開始で決めた・直した時刻を含む）が動いている間の、その開始時刻。チャットの出発通知・待機履歴・乗り場別の統計の
+// 待機時間は、プールに着いた時刻（GPS）より、このタイマーの開始時刻の方が早ければ、タイマーの開始時刻から数える（実車ボタンのところで使う）。
+// 以前は、並び始めてからGPSでプールの円に入るまでの時間や、待機開始で早めに決めた時刻が、チャットの待機時間に入らず、画面のタイマーより
+// 30分ほど短く出ていた。出庫・納金事務所など、プール・乗り場ではない場所の到着で自動で始まったタイマーは、プールの待機ではないので使わない
+function waitTimerOriginTs(){
+  if(!waitInterval||!waitStart||waitStartFromOtherPlace)return null;
+  return waitStart;
 }
 // 羽田プールでの待機が終わった（お客様を乗せてプールを出た）ことが確かな時に、待機中の
 // 表示・状態（号の選択・待機の起点・待機場所の表示・仲間への待機の共有）を片付ける。
@@ -4818,6 +4827,7 @@ function saveAppState(){
     // その定義部のコメント参照）。ここもそれに合わせることで、リロードを
     // またいでも実際の待機状態と保存内容が必ず一致するようにする
     waitStartTs:myActiveWaitInfo()?waitStart:null,
+    waitStartFromOtherPlace,
     jitsushaStart,
     currentSpotSelection,
     boardInfo,
@@ -4901,6 +4911,7 @@ function restoreAppState(){
   // タイマー復元
   if(st.waitStartTs){
     waitStart=st.waitStartTs;
+    waitStartFromOtherPlace=!!st.waitStartFromOtherPlace;
     waitSec=Math.floor((Date.now()-waitStart)/1000);
     if(waitInterval)clearInterval(waitInterval);
     waitInterval=setInterval(()=>{
@@ -5060,6 +5071,7 @@ function setStatus(s){
     // 開始時刻ではなく、実際にGPSでプールに到着した時刻（cpArriveTs、リロードを
     // またいでも保持される）を基準にすることで、号ボタンを押すのが遅れた場合や
     // 押し忘れて自動検知された場合でも同じ基準で待機時間を計算する
+    // （ただし、画面の待機タイマーの開始時刻の方が早い時は、そちらから数える。下の「画面の待機タイマーの開始時刻」参照）
     const poolCp=checkpoints.find(c=>c.spots&&c.spots.length>0);
     const poolArriveTs=poolCp?cpArriveTs[poolCp.id]:null;
     // 羽田プール全体（haneda）の円とは別に、1〜4号乗り場自体もそれぞれ独立した
@@ -5117,6 +5129,11 @@ function setStatus(s){
     if(spotChangeHistory.length&&spotChangeHistory[0].ts&&(!waitStartTsUsed||spotChangeHistory[0].ts<waitStartTsUsed)){
       waitStartTsUsed=spotChangeHistory[0].ts;
     }
+    // 画面の待機タイマーの開始時刻：GPSでプールに着いた時刻（上）より早ければ、そちらから数える。⏱待機開始で時刻を決めた・直した時や、
+    // 並び始めてからGPSでプールの円に入るまでに時間があった時に、チャットの待機時間・待機履歴が、画面のタイマーより短く出ないようにする
+    // （タイマーが動いている間だけ。プール・乗り場以外の到着で自動で始まったタイマーは使わない。waitTimerOriginTs参照）
+    const timerOriginTs=waitTimerOriginTs();
+    if(timerOriginTs&&(!waitStartTsUsed||timerOriginTs<waitStartTsUsed))waitStartTsUsed=timerOriginTs;
     // 待機時間の終点（新ルール。詳しくはboardDepの定義部のコメント参照）：
     // 実車ボタンを押した時刻ではなく、乗り場のエリアを出発した時刻までを待機時間とする。
     //  ① 既に出発が確定している（出発後に遅れて押した）場合は、その出発時刻
@@ -6268,6 +6285,7 @@ function confirmStartWait(){
 // 既にスタートしている待機タイマーの開始時刻だけを修正する（乗り場選択・住所などは変更しない）
 function adjustWaitStartTime(newStartTs){
   waitStart=newStartTs;
+  waitStartFromOtherPlace=false; // 本人が直した開始時刻
   waitSec=Math.max(0,Math.floor((Date.now()-waitStart)/1000));
   if(manualWaitStartTime)manualWaitStartTime=newStartTs;
   const t=toHMS(waitSec);
@@ -6292,6 +6310,7 @@ function startWaitManual(startTs){
     reverseGeocode(myLat,myLng).then(addr=>{manualWaitAddr=addr;saveAppState();});
   }
   waitStart=st;waitSec=Math.max(0,Math.floor((Date.now()-st)/1000));
+  waitStartFromOtherPlace=false; // 本人が決めた開始時刻
   if(waitInterval)clearInterval(waitInterval);
   waitInterval=setInterval(()=>{
     waitSec=Math.floor((Date.now()-waitStart)/1000);
@@ -7895,6 +7914,7 @@ function startWaitAt(cp,spotName,dist,timeStr){
   document.getElementById('wait-spot-lbl').textContent='待機場所: '+spotName;
   if(isDuty){
     waitStart=Date.now();waitSec=0;
+    waitStartFromOtherPlace=!isDomesticCp(cp)&&!isIntlCp(cp); // 出庫・納金事務所などの到着で始まったタイマーは、プールの待機の起点に使わない
     if(waitInterval)clearInterval(waitInterval);
     waitInterval=setInterval(()=>{
       waitSec=Math.floor((Date.now()-waitStart)/1000);
