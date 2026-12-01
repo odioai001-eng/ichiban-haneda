@@ -44,7 +44,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- v20261201-2 -->
+<!-- v20261201-3 -->
 <title>イチバン羽田チームアプリ</title>
 <link rel="apple-touch-icon" href="https://odioai001-eng.github.io/ichiban-haneda/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1665,7 +1665,7 @@ const FIREBASE_CONFIG = {
 };
 // 修正をpushしても、アプリを起動しっぱなしだと古いプログラムのまま動き続けてしまうため、
 // サーバー側のこの値が変わったら「更新があります」バナーで気づけるようにする
-const APP_BUILD='20261201-2';
+const APP_BUILD='20261201-3';
 // 各自のスマホが計算して送る「本日・今月の売上」（team_sales）の計算方法の版。計算方法を直したときだけ上げる。
 // 1 = 月末に始めた夜勤の売上が今月に混ざる／本日に前の営業日の売上が出る不具合が残っていた版（calcVerを送らない）
 // 2 = それらを直した版。仲間の画面は、各自のスマホが送った値をそのまま表示するため、更新していないスマホの値は、
@@ -12072,8 +12072,9 @@ function renderPoolChart(){
     const lastAll=poolMoves.length?poolMoves[poolMoves.length-1].ts:0;
     spotShow=lastAll&&now-lastAll<=LIMIT;
   }
-  // 手動スイッチが消灯中の場合は、自動判定の結果に関わらず必ず非表示にする
-  const show=poolTableVisible&&(spotShow||intlShow);
+  // 手動スイッチが消灯中の場合は、自動判定の結果に関わらず必ず非表示にする。
+  // 待機列の計測（📏）の最中は、直近に操作が無くても、表を出したままにする（各マスの右端の「あと◯列」を見られるように）
+  const show=poolTableVisible&&(spotShow||intlShow||!!laneMeasure);
   const row=document.getElementById('pool-info-row');
   if(row)row.style.display=show?'grid':'none';
   // 表が出ている間だけ付ける印（低い画面で平均待機の札を隠すために、CSSが使う）
@@ -12088,8 +12089,13 @@ function renderPoolChart(){
   let sharedStartTs=null;
   ['1号','2号','3号','4号'].forEach(spot=>{
     const el=document.getElementById('pool-info-'+spot);
-    // 待機列の計測（📏）で【乗車】になった乗り場は、移動の分数の代わりに「【乗車】◯分」を出す
-    if(el)el.innerHTML=laneMeasureCellHtml(spot)||(allExpired?`${esc(spot)} −`:poolMoveIntervalsText(spot));
+    // 待機列の計測（📏）で【乗車】になった乗り場は、移動の分数の代わりに「【乗車】◯分」を出す。計測中でまだの乗り場は、マスの右端に「あと◯列」を出す
+    if(el){
+      const left=laneMeasureCellHtml(spot)||(allExpired?`${esc(spot)} −`:poolMoveIntervalsText(spot));
+      const remain=laneMeasureRemainHtml(spot);
+      // 左（乗り場名と分数）は、長い時は、その中だけ横にスクロールできる。右端の「あと◯列」は、動かさない
+      el.innerHTML=remain?`<div style="display:flex;align-items:baseline;gap:4px"><div style="flex:1 1 auto;min-width:0;overflow-x:auto">${left}</div>${remain}</div>`:left;
+    }
     const prog=poolProgress[spot];
     const progCount=allExpired?0:(prog&&prog.count?prog.count:0);
     if(progCount>0&&prog&&prog.startTs&&(sharedStartTs===null||prog.startTs<sharedStartTs)){
@@ -12477,7 +12483,9 @@ function refreshPoolHistory(focusSpot){
 // 地図の🚗「プール移動記録」の「📏 待機列を入力して計測」から、1〜4号の待機列（いま何列待っているか）を入力して
 // 「計測スタート」を押す。計測の目標は、入力した待機列に、乗り場ごとの追加分（LANE_MEASURE_ADD）を足した列数。
 // 計測を始めてからの列移動の記録（+1・+2。国際線は対象外）の合計が目標に達した乗り場は、地図の列移動の表の
-// その乗り場に「【乗車】」と分数を出し、そこまでの分数を、乗り場別タブの「📏 待機列の計測」に載せる。
+// その乗り場に「【乗車】」と分数を出し、そこまでの分数を、乗り場別タブの「📏 待機列の計測」に載せる。計測中でまだの乗り場は、
+// 表の各マスの右端に「あと◯列」（目標の列数まで）を出す（地図の🚗パネルのボタンは、計測中も「待機列を入力して計測」のまま。
+// 押すと入力の画面が開き、入れ直して計り直す・やめるを選べる）。
 // 趣旨は、自分が選んだ乗り場と、ほかの乗り場とで、乗せられるまでの時間にどのくらい差があったかを調べること。
 // ・合計は、Firebase の列移動の記録（pool_moves）が届くたびに数える。押した記録の識別子（key）を控えて、同じ記録を
 //   二重に数えない（リロードや再接続で、同じ記録がもう一度届いても大丈夫）。押した直後の取り消しは、引く
@@ -12531,7 +12539,6 @@ function laneMeasureRestore(){
 }
 function laneMeasureRefresh(){
   try{renderPoolChart();}catch(e){console.error(e);}
-  try{renderLaneMeasureBtn();}catch(e){console.error(e);}
   try{renderLaneMeasureLog();}catch(e){console.error(e);}
   try{if(laneMeasureModalOpen())renderLaneMeasureModal(true);}catch(e){console.error(e);}
 }
@@ -12633,7 +12640,7 @@ function startLaneMeasure(queues){
   if(laneMeasure)laneMeasureFinalize(null,null);
   laneMeasure={startTs:Date.now(),chosenAtStart:currentSpotSelection||null,stands,seen:{}};
   laneMeasureSave();
-  laneMeasureModalMode='status';
+  closeLaneMeasureModal();
   laneMeasureRefresh();
   toast('📏 計測をスタートしました（'+Object.keys(stands).map(s=>`${s}${stands[s].target}列`).join('・')+'）');
   return true;
@@ -12642,12 +12649,12 @@ function stopLaneMeasure(){
   if(!laneMeasure)return;
   if(!confirm('計測をやめますか？\n【乗車】になった乗り場の記録は残り、まだの乗り場の途中の状態は消えます'))return;
   laneMeasureFinalize(null,null);
+  laneMeasureModalMode='ended';
+  if(laneMeasureModalOpen())renderLaneMeasureModal();
   toast('📏 計測をやめました');
 }
 function laneMeasureTick(){
   laneMeasureExpireIfOld();
-  try{renderLaneMeasureBtn();}catch(e){}
-  try{if(laneMeasureModalOpen()&&laneMeasureModalMode==='status')renderLaneMeasureModal(true);}catch(e){}
   try{if(laneMeasure)renderLaneMeasureLog();}catch(e){}
 }
 // 地図の列移動の表（各乗り場のセル）。【乗車】になった乗り場は、移動の分数の代わりに「【乗車】◯分」を出す
@@ -12656,27 +12663,21 @@ function laneMeasureCellHtml(spot){
   if(!st||!st.doneTs)return '';
   return `${esc(spot)} <b style="color:var(--green)">【乗車】</b>${esc(laneMeasureMinsText(st.mins))}`;
 }
-function renderLaneMeasureBtn(){
-  const b=document.getElementById('lane-measure-btn');
-  if(!b)return;
-  if(!laneMeasure){
-    b.textContent='📏 待機列を入力して計測';
-    b.style.borderColor='';b.style.color='';
-    return;
-  }
-  const stands=Object.values(laneMeasure.stands);
-  b.textContent=`📏 計測中（${stands.filter(st=>st.doneTs).length}/${stands.length}乗り場が【乗車】）・タップで確認`;
-  b.style.borderColor='var(--green)';b.style.color='var(--green)';
+// 地図の列移動の表（各乗り場のマス）の右端。計測中で、まだ【乗車】になっていない乗り場に「あと◯列」（目標の列数まで、あと何列移動するか）を出す
+function laneMeasureRemainHtml(spot){
+  const st=laneMeasure&&laneMeasure.stands[spot];
+  const n=st?Math.max(0,st.target-st.rows):0; // 【乗車】になった乗り場は、合計が目標に達しているので、0（出さない）
+  return n>0?`<span style="flex:none;font-size:12px;font-weight:800;color:var(--gold);white-space:nowrap">あと${n}列</span>`:'';
 }
-// ---- 入力・確認の画面（地図の🚗パネルの「📏」から開く）
-let laneMeasureModalMode='input'; // 'input'＝待機列の入力／'status'＝計測中の確認／'ended'＝計測が終わった
+// ---- 入力の画面（地図の🚗パネルの「📏」から開く。計測中に開いた時は、入れ直して計り直せる・やめられる）
+let laneMeasureModalMode='input'; // 'input'＝待機列の入力／'ended'＝計測をやめた（終わった）
 function laneMeasureModalOpen(){
   const m=document.getElementById('lane-measure-modal');
   return !!m&&m.style.display==='flex';
 }
 function openLaneMeasureModal(){
   laneMeasureExpireIfOld();
-  laneMeasureModalMode=laneMeasure?'status':'input';
+  laneMeasureModalMode='input';
   renderLaneMeasureModal();
   const m=document.getElementById('lane-measure-modal');
   if(m)m.style.display='flex';
@@ -12689,6 +12690,16 @@ function showLaneMeasureInput(){
   laneMeasureModalMode='input';
   renderLaneMeasureModal();
 }
+// 入力の画面の上に出す、計測中の案内（計測中でなければ空）。入力し直して計り直すか、やめるかを選べる
+function laneMeasureActiveHtml(){
+  const lm=laneMeasure;
+  if(!lm)return '';
+  return `<div style="border:1px solid var(--green);border-radius:10px;padding:8px 10px;margin-bottom:12px;font-size:12px;line-height:1.6">
+      <div style="color:var(--green);font-weight:800;margin-bottom:2px">計測中です（${laneMeasureTimeText(lm.startTs)}にスタート）</div>
+      <div style="color:var(--muted)">入れ直して「計測スタート」を押すと、いまの計測は終わり（【乗車】になった乗り場の記録は残ります）、計り直します。「あと○列」は、地図の表の各マスの右端に出ています。</div>
+      <button onclick="stopLaneMeasure()" class="btn btn-d" style="margin-top:8px;padding:7px 12px;font-size:12px">⏹ 計測をやめる</button>
+    </div>`;
+}
 function laneMeasureInputHtml(){
   const rows=LANE_MEASURE_SPOTS.map(s=>`
     <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
@@ -12698,6 +12709,7 @@ function laneMeasureInputHtml(){
       <div style="font-size:12px;color:var(--muted);white-space:nowrap">列 ＋${LANE_MEASURE_ADD[s]}列</div>
     </div>`).join('');
   return `
+    <div id="lm-active">${laneMeasureActiveHtml()}</div>
     <div style="font-size:12px;color:var(--muted);line-height:1.6;margin-bottom:12px">各乗り場の<b>待機列</b>（いま何列待っているか）を入力して「計測スタート」を押すと、列移動の記録（+1・+2）の合計が、<b>入力した列＋右の追加分</b>に達するまでの時間を、乗り場ごとに計ります。空欄の乗り場は計りません。</div>
     ${rows}
     <div id="lm-err" style="display:none;font-size:12px;color:var(--red);margin-bottom:8px"></div>
@@ -12705,28 +12717,6 @@ function laneMeasureInputHtml(){
       <button onclick="confirmStartLaneMeasure()" class="btn btn-p" style="flex:1;padding:12px;font-size:14px">計測スタート</button>
       <button onclick="closeLaneMeasureModal()" class="btn btn-g" style="flex:1;padding:12px;font-size:14px">キャンセル</button>
     </div>`;
-}
-function laneMeasureStatusHtml(){
-  const lm=laneMeasure;
-  const elapsed=Math.max(0,Math.floor((Date.now()-lm.startTs)/60000));
-  const rows=LANE_MEASURE_SPOTS.filter(s=>lm.stands[s]).map(s=>{
-    const st=lm.stands[s];
-    const res=st.doneTs
-      ?`<b style="color:var(--green)">【乗車】</b>${esc(laneMeasureMinsText(st.mins))}`
-      :`<span style="color:var(--muted)">計測中（あと${Math.max(0,st.target-st.rows)}列）</span>`;
-    return `<tr><td style="padding:5px 4px;font-weight:800">${s}</td><td style="padding:5px 4px">${st.queue}＋${st.add}＝${st.target}列</td><td style="padding:5px 4px">${st.rows}列</td><td style="padding:5px 4px">${res}</td></tr>`;
-  }).join('');
-  return `
-    <div style="font-size:12px;color:var(--muted);line-height:1.6;margin-bottom:10px">計測中です（${laneMeasureTimeText(lm.startTs)}にスタート・経過${elapsed}分）。列移動（+1・+2）の合計が目標の列に達した乗り場は、【乗車】と出ます。</div>
-    <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:12px">
-      <tr style="color:var(--muted);text-align:left"><th style="padding:3px 4px;font-weight:600">乗り場</th><th style="padding:3px 4px;font-weight:600">目標（待機列＋追加）</th><th style="padding:3px 4px;font-weight:600">移動</th><th style="padding:3px 4px;font-weight:600">結果</th></tr>
-      ${rows}
-    </table>
-    <div style="display:flex;gap:8px;margin-bottom:8px">
-      <button onclick="showLaneMeasureInput()" class="btn btn-g" style="flex:1;padding:10px;font-size:12px">📝 入力し直して計り直す</button>
-      <button onclick="stopLaneMeasure()" class="btn btn-d" style="flex:1;padding:10px;font-size:12px">⏹ 計測をやめる</button>
-    </div>
-    <button onclick="closeLaneMeasureModal()" class="btn btn-g" style="width:100%;padding:10px;font-size:13px">閉じる</button>`;
 }
 function laneMeasureEndedHtml(){
   return `
@@ -12736,16 +12726,17 @@ function laneMeasureEndedHtml(){
       <button onclick="closeLaneMeasureModal()" class="btn btn-g" style="flex:1;padding:12px;font-size:14px">閉じる</button>
     </div>`;
 }
-// fromRefresh=true（記録が届いた・1分おきの更新）の時は、入力中の数字を消さないよう、入力の画面は作り直さない
+// fromRefresh=true（記録が届いた・計測が終わった）の時は、入力中の数字を消さないよう、入力の画面は作り直さず、上の計測中の案内だけ直す
 function renderLaneMeasureModal(fromRefresh){
   const body=document.getElementById('lane-measure-body');
   if(!body)return;
-  if(laneMeasureModalMode==='status'&&!laneMeasure)laneMeasureModalMode='ended';
   if(laneMeasureModalMode==='input'){
-    if(fromRefresh)return;
+    if(fromRefresh){
+      const act=document.getElementById('lm-active');
+      if(act)act.innerHTML=laneMeasureActiveHtml();
+      return;
+    }
     body.innerHTML=laneMeasureInputHtml();
-  }else if(laneMeasureModalMode==='status'){
-    body.innerHTML=laneMeasureStatusHtml();
   }else{
     body.innerHTML=laneMeasureEndedHtml();
   }
@@ -13813,8 +13804,6 @@ setInterval(()=>{
 
 init();
 window.addEventListener('load',()=>{
-  // 待機列の計測（📏）: init()の時点では、🚗パネルのボタン等（このスクリプトより後ろのHTML）がまだ無いため、読み込みが終わってから、復元した計測の表示を整える
-  try{laneMeasureRefresh();}catch(e){console.error(e);}
   setTimeout(()=>{if(leafletMap){leafletMap.invalidateSize();leafletMap.setView([35.5494,139.7798],13);}},500);
   setTimeout(()=>{if(leafletMap)leafletMap.invalidateSize();},1500);
 });
