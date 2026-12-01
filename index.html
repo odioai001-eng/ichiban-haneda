@@ -44,7 +44,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- v20261201-3 -->
+<!-- v20261201-4 -->
 <title>イチバン羽田チームアプリ</title>
 <link rel="apple-touch-icon" href="https://odioai001-eng.github.io/ichiban-haneda/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -862,7 +862,7 @@ textarea.fb-config{height:120px;font-size:12px;font-family:monospace}
   </div>
   <div id="spotwait-table"></div>
   <div class="sec" style="margin-top:18px">📏 待機列の計測（何分で乗せられたか）</div>
-  <div style="font-size:11px;color:var(--muted);line-height:1.6;margin-bottom:8px">地図の🚗「プール移動記録」の「📏 待機列を入力して計測」で、各乗り場の待機列を入力して計った記録です。列移動（+1・+2）の合計が「入力した待機列＋追加分（1号+1・2号+1・3号+2・4号+1）」に達するまでの分数です。★は自分が選んだ乗り場、（　）はその乗り場との差です（−は、自分の乗り場より早く乗せられた）。この端末だけに保存されます。</div>
+  <div style="font-size:11px;color:var(--muted);line-height:1.6;margin-bottom:8px">地図の🚗「プール移動記録」の「📏 待機列を入力して計測」で、各乗り場の待機列を入力して計った記録です。列移動（+1・+2）の合計が「入力した待機列＋追加分（1号+1・2号+1・3号+2・4号+1）」に達するまでの分数です。実車にしてプールを出た時に、まだ【乗車】になっていなかった乗り場は、その時の「あと◯列」（目標の列まで、あと何列か）が載ります。★は自分が選んだ乗り場、（　）はその乗り場との差です（−は、自分の乗り場より早く乗せられた）。この端末だけに保存されます。</div>
   <div class="card"><div id="lane-measure-log"></div></div>
   <div class="sec" style="margin-top:18px">📋 列移動履歴</div>
   <div class="card"><div id="pool-move-history-log"></div></div>
@@ -1665,7 +1665,7 @@ const FIREBASE_CONFIG = {
 };
 // 修正をpushしても、アプリを起動しっぱなしだと古いプログラムのまま動き続けてしまうため、
 // サーバー側のこの値が変わったら「更新があります」バナーで気づけるようにする
-const APP_BUILD='20261201-3';
+const APP_BUILD='20261201-4';
 // 各自のスマホが計算して送る「本日・今月の売上」（team_sales）の計算方法の版。計算方法を直したときだけ上げる。
 // 1 = 月末に始めた夜勤の売上が今月に混ざる／本日に前の営業日の売上が出る不具合が残っていた版（calcVerを送らない）
 // 2 = それらを直した版。仲間の画面は、各自のスマホが送った値をそのまま表示するため、更新していないスマホの値は、
@@ -5049,7 +5049,7 @@ function hideStatusPopup(){
 
 function setStatus(s){
   const prev=currentStatus; currentStatus=s;
-  if(s!=='jitsusha')laneMeasureClearBoarded(); // 待機列の計測（📏）: 実車を空車に戻した時は、控えた乗車を消す
+  if(s!=='jitsusha'){try{laneMeasureOnUnboard();}catch(e){console.error('待機列の計測の片付けに失敗しました',e);}} // 待機列の計測（📏）: 実車から戻した時。乗せて走ったあと（プールの外・5分以上）なら計測を終え、押し間違いなら、控えた乗車を消す（失敗しても、状態の切り替えは止めない）
   // どの状態ボタンを押しても、実車ボタンの押し忘れの点滅は止める（詳しくは上の説明）
   jitsushaReminderTs=null;
   syncStatusButtonsUi();
@@ -5220,8 +5220,9 @@ function setStatus(s){
     // （「列移動の表示が前回から継続している」）不具合の原因になっていた。実車ボタンは
     // 必ず押される操作のため、ここでも確定させることで確実性を上げる
     if(myPoolInputActive&&hCpAll&&!staysInPool)finalizePoolMoveHistory();
-    // 待機列の計測（📏）: 実車にした乗り場と時刻を控え、プールを出たら（入力者がプールを出たあと）、自分が待っていた乗り場は
-    // 実際の出発で完了、ほかの乗り場の入力途中の状態は削除する。列移動の履歴の保存（上）と違い、列移動を入力していない人も対象
+    // 待機列の計測（📏）: 実車にしたこと（乗り場・時刻）を控え、プールを出たら（実車ボタンを押した時に、すでにプールの外にいれば、
+    // いますぐ。プールの中なら、GPSでプールの出発を検知した時）、自分が待っていた乗り場は実際の出発で完了、ほかの乗り場は、その時の
+    // 状況（【乗車】◯分・あと◯列）のまま記録に残して、計測を終える。列移動の履歴の保存（上）と違い、列移動を入力していない人も対象
     laneMeasureOnBoard(boardSpot,waitEndTsUsed);
     if(hCpAll&&!staysInPool)laneMeasureLeave(boardSpot,waitEndTsUsed);
     if(db&&!testMode)db.ref('drivers/'+myId).update({waitSince:null,waitSpot:null}).catch(err=>console.error('drivers waitSince/waitSpot clear failed',err));
@@ -7666,8 +7667,9 @@ function onDeparture(cp){
   // 自分が今回のプール滞在中に列移動を入力していた場合、出発（＝入力終了）の
   // タイミングでその時点までの列数を履歴として記録する
   if(cp.id==='haneda'&&myPoolInputActive&&hadConfirmedStop)finalizePoolMoveHistory();
-  // 待機列の計測（📏）: GPSでプールの出発を検知した時も、同じように片付ける（実車ボタンで控えた乗車があれば、それを使う）
-  if(cp.id==='haneda'&&hadConfirmedStop)laneMeasureLeave(currentSpotSelection,Date.now());
+  // 待機列の計測（📏）: 実車ボタンで実車にしたあと（控えた乗車がある時）だけ、プールの出発を検知した時に、計測を終える。
+  // 実車ボタンを押していない時は、GPSでプールを出たと検知しても、計測は続ける（待機も、そのまま。実車にするのは、実車ボタンを押した時だけ）
+  if(cp.id==='haneda'&&laneMeasure&&laneMeasure.boarded){try{laneMeasureLeave();}catch(e){console.error('待機列の計測の片付けに失敗しました',e);}}
   // 「何号乗り場に入りましたか」のポップアップ（showPoolLaneModal）は、poolModalHandled
   // がtrueの間は再表示されない。これまではsetStatus('jitsusha')側で「実車にした
   // 時点でプールの外にいた場合のみ」リセットしていたが、実際には1〜4号乗り場は
@@ -12489,9 +12491,12 @@ function refreshPoolHistory(focusSpot){
 // 趣旨は、自分が選んだ乗り場と、ほかの乗り場とで、乗せられるまでの時間にどのくらい差があったかを調べること。
 // ・合計は、Firebase の列移動の記録（pool_moves）が届くたびに数える。押した記録の識別子（key）を控えて、同じ記録を
 //   二重に数えない（リロードや再接続で、同じ記録がもう一度届いても大丈夫）。押した直後の取り消しは、引く
-// ・入力者がプールを出たあと（実車にしてプールを離れた時・GPSでプールの出発を検知した時）は、自分が待っていた乗り場は
-//   実際の出発で完了とし、ほかの乗り場の入力途中の状態は削除する（【乗車】になった乗り場の記録は残る）。退勤した時も同じ。
-//   出発を検知できなかった時のために、計測を始めてから4時間たった途中の状態も、自動で削除する
+// ・計測を終えるのは、実車ボタンで実車にして、プールを出たあと（実車ボタンを押した時にプールの外にいた・押したあとGPSでプールの出発を
+//   検知した・プールを出てから、お客様を降ろして空車・回送に戻した）。実車ボタンを押していない時は、GPSでプールを出たと検知しても、
+//   計測は終えない（実車にするのは、実車ボタンを押した時だけ）。終える時は、自分が待っていた乗り場は実際の出発で完了とし、ほかの
+//   乗り場は、削除せずに、その時の状況（【乗車】◯分、または あと◯列）のまま記録に残す
+// ・退勤した時・計測をやめた時・計り直した時・計測を始めてから4時間たった時は、【乗車】になった乗り場の記録だけを残し、まだの乗り場の
+//   途中の状態は削除する
 // ・記録はこの端末だけに保存する（仲間には共有しない）
 const LANE_MEASURE_SPOTS=['1号','2号','3号','4号'];
 const LANE_MEASURE_ADD={'1号':1,'2号':1,'3号':2,'4号':1}; // 入力した待機列に足す列数（デフォルト）
@@ -12580,32 +12585,46 @@ function laneMeasureOnMoveRemoved(key,m){
   laneMeasureSave();
   laneMeasureRefresh();
 }
-// 実車にした時（プールの中のまま実車にした場合を含む）。どの乗り場から乗せたかと、その時刻を控える。実際にプールを出た時に使う
+// 実車にした時（プールの中のまま実車にした場合を含む）。実車にしたことと、どの乗り場から乗せたか（乗り場を選んでいなければ null）、
+// その時刻を控える。実際にプールを出た時に使う（控えた乗車がある時だけ、プールを出た時に計測を終える）
 function laneMeasureOnBoard(spot,ts){
   const lm=laneMeasure;
-  if(!lm||!spot)return;
-  lm.boarded={spot,ts:ts||Date.now()};
+  if(!lm)return;
+  lm.boarded={spot:spot||null,ts:ts||Date.now()};
   laneMeasureSave();
 }
-// 実車を空車に戻した時（押し間違い・降車）は、控えた乗車を消す
+// 実車を空車に戻した時の控えの消去（押し間違い）
 function laneMeasureClearBoarded(){
   const lm=laneMeasure;
   if(!lm||!lm.boarded)return;
   delete lm.boarded;
   laneMeasureSave();
 }
-// 入力者がプールを出た時。控えた乗車（実車にした乗り場と時刻）があればそれを、無ければ引数を、自分の乗り場・出発の時刻とする
+// 実車から空車・回送に戻した時。プール・乗り場の外にいる、または実車にして5分以上たっていれば、お客様を乗せて走ったあとなので、
+// 計測を終える（画面を閉じて走り、GPSの出発の検知より先に降ろした時のため）。プール・乗り場の中で、5分もたたずに戻した時は、
+// 押し間違いなので、控えた乗車を消して、計測は続ける
+const LANE_MEASURE_RIDE_MS=5*60*1000;
+function laneMeasureOnUnboard(){
+  const lm=laneMeasure;
+  if(!lm||!lm.boarded)return;
+  if(!isInBoardArea()||Date.now()-lm.boarded.ts>=LANE_MEASURE_RIDE_MS)laneMeasureLeave();
+  else laneMeasureClearBoarded();
+}
+// 実車にした入力者がプールを出た時。控えた乗車（実車にした乗り場と時刻）があればそれを、無ければ引数を、自分の乗り場・出発の時刻とする。
+// ほかの乗り場は、削除せずに、その時の状況のまま記録に残す
 function laneMeasureLeave(ownSpot,endTs){
   const lm=laneMeasure;
   if(!lm)return;
-  laneMeasureFinalize((lm.boarded&&lm.boarded.spot)||ownSpot||null,(lm.boarded&&lm.boarded.ts)||endTs||Date.now());
+  laneMeasureFinalize((lm.boarded&&lm.boarded.spot)||ownSpot||null,(lm.boarded&&lm.boarded.ts)||endTs||Date.now(),true);
 }
 function laneMeasureExpireIfOld(){
   if(laneMeasure&&Date.now()-laneMeasure.startTs>LANE_MEASURE_MAX_AGE_MS)laneMeasureFinalize(null,null);
 }
-// 計測を終える。【乗車】になった乗り場の記録は残し、まだの乗り場の入力途中の状態は削除する。
-// プールを出た時は、自分が待っていた乗り場（ownSpot）を、実際の出発（endTs）で完了にする（それ以外の終わり方は、null・nullで呼ぶ）
-function laneMeasureFinalize(ownSpot,endTs){
+// 計測を終える。【乗車】になった乗り場の記録は残す。まだの乗り場は、keepProgress が false なら、入力途中の状態を削除し、
+// true なら、削除せずに、その時の状況（目標まで、あと何列か）のまま記録に残す。
+// 実車にしてプールを出た時は、自分が待っていた乗り場（ownSpot）を、実際の出発（endTs）で完了にし、keepProgress を true にする
+// （それ以外の終わり方は、null・null・false で呼ぶ）
+function laneMeasureFinalize(ownSpot,endTs,keepProgress){
   const lm=laneMeasure;
   if(!lm)return;
   const start=lm.startTs;
@@ -12617,7 +12636,10 @@ function laneMeasureFinalize(ownSpot,endTs){
   const results={};
   LANE_MEASURE_SPOTS.forEach(s=>{
     const st=lm.stands[s];
-    if(st&&st.doneTs)results[s]={queue:st.queue,add:st.add,target:st.target,rows:st.rows,mins:st.mins,doneTs:st.doneTs,byDeparture:!!st.byDeparture};
+    if(!st)return;
+    if(st.doneTs)results[s]={queue:st.queue,add:st.add,target:st.target,rows:st.rows,mins:st.mins,doneTs:st.doneTs,byDeparture:!!st.byDeparture};
+    // まだ【乗車】になっていない乗り場: mins・doneTs は null のまま、いまの列数（rows）を残す（記録には「あと◯列」と出る）
+    else if(keepProgress)results[s]={queue:st.queue,add:st.add,target:st.target,rows:st.rows,mins:null,doneTs:null,byDeparture:false};
   });
   if(Object.keys(results).length){
     const actual=ownSpot&&endTs>start?Math.round((endTs-start)/60000):null;
@@ -12769,6 +12791,11 @@ function laneMeasureRecordHtml(r,active){
   if(r.actualMins!=null)info.push(`実際に出発したのは、スタートの${r.actualMins}分後`);
   const lines=LANE_MEASURE_SPOTS.filter(s=>results[s]).map(s=>{
     const x=results[s];
+    // 実車にしてプールを出た時に、まだ【乗車】になっていなかった乗り場（mins が無い）: その時の状況（あと◯列）。自分の乗り場との差は出さない
+    if(x.mins==null){
+      const left=Math.max(0,x.target-(x.rows||0));
+      return `<div style="font-size:12px;word-break:break-all">${s===chosen?'<span style="color:var(--gold)">★</span>':''}<b>${s}</b> <b style="color:var(--gold)">あと${left}列</b> <span style="color:var(--muted);font-size:10px">待機列${x.queue}＋${x.add}＝${x.target}列・移動${x.rows||0}列</span></div>`;
+    }
     let diff='';
     if(base!=null&&s!==chosen){
       const d=x.mins-base;
