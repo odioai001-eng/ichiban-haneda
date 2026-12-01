@@ -44,7 +44,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- v20261130-1 -->
+<!-- v20261201-1 -->
 <title>イチバン羽田チームアプリ</title>
 <link rel="apple-touch-icon" href="https://odioai001-eng.github.io/ichiban-haneda/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -861,6 +861,9 @@ textarea.fb-config{height:120px;font-size:12px;font-family:monospace}
     <span style="font-size:10px;color:var(--muted)">※月末リセット対象外・累計</span>
   </div>
   <div id="spotwait-table"></div>
+  <div class="sec" style="margin-top:18px">📏 待機列の計測（何分で乗せられたか）</div>
+  <div style="font-size:11px;color:var(--muted);line-height:1.6;margin-bottom:8px">地図の🚗「プール移動記録」の「📏 待機列を入力して計測」で、各乗り場の待機列を入力して計った記録です。列移動（+1・+2）の合計が「入力した待機列＋追加分（1号+1・2号+1・3号+2・4号+1）」に達するまでの分数です。★は自分が選んだ乗り場、（　）はその乗り場との差です（−は、自分の乗り場より早く乗せられた）。この端末だけに保存されます。</div>
+  <div class="card"><div id="lane-measure-log"></div></div>
   <div class="sec" style="margin-top:18px">📋 列移動履歴</div>
   <div class="card"><div id="pool-move-history-log"></div></div>
 </div>
@@ -1334,6 +1337,13 @@ textarea.fb-config{height:120px;font-size:12px;font-family:monospace}
 
 
 <!-- 退勤時 お疲れさまモーダル -->
+<!-- 待機列の計測（各乗り場の待機列を入力して、列移動の合計から「何分で乗せられたか」を計る） -->
+<div id="lane-measure-modal" style="position:fixed;inset:0;z-index:9100;background:rgba(0,0,0,.75);display:none;align-items:center;justify-content:center;padding:16px">
+  <div style="background:var(--surface);border-radius:20px;padding:20px 16px 16px;width:100%;max-width:360px;max-height:92vh;overflow-y:auto;box-shadow:0 12px 40px rgba(0,0,0,.6)">
+    <div style="font-size:17px;font-weight:700;margin-bottom:8px;text-align:center">📏 待機列の計測</div>
+    <div id="lane-measure-body"></div>
+  </div>
+</div>
 <!-- 羽田プール到着時 列選択モーダル -->
 <div id="pool-lane-modal" style="position:fixed;inset:0;z-index:9100;background:rgba(0,0,0,.75);display:none;align-items:center;justify-content:center;padding:16px">
   <div style="background:var(--surface);border-radius:20px;padding:28px 20px 24px;width:100%;max-width:340px;box-shadow:0 12px 40px rgba(0,0,0,.6);text-align:center">
@@ -1655,7 +1665,7 @@ const FIREBASE_CONFIG = {
 };
 // 修正をpushしても、アプリを起動しっぱなしだと古いプログラムのまま動き続けてしまうため、
 // サーバー側のこの値が変わったら「更新があります」バナーで気づけるようにする
-const APP_BUILD='20261130-1';
+const APP_BUILD='20261201-1';
 // 各自のスマホが計算して送る「本日・今月の売上」（team_sales）の計算方法の版。計算方法を直したときだけ上げる。
 // 1 = 月末に始めた夜勤の売上が今月に混ざる／本日に前の営業日の売上が出る不具合が残っていた版（calcVerを送らない）
 // 2 = それらを直した版。仲間の画面は、各自のスマホが送った値をそのまま表示するため、更新していないスマホの値は、
@@ -1755,6 +1765,7 @@ let poolProgress={};
 let poolSessionMeta={}; // 入力者がプールを出発した時刻など、列移動表示の表示/非表示を判断するための情報
 let intlPoolMoves=[]; // 国際線2列移動の記録 {ts,uid,name}
 let poolMoveHistory=[]; // 列移動の記録セッション履歴 {startTs,endTs,counts,by}
+let laneMeasure=null,laneMeasureLog=[]; // 待機列の計測（📏）。進行中の計測と、終わった計測の記録（この端末だけに保存）
 // 今回のプール滞在中に自分が列移動を入力したか（出発時の履歴保存の要否判定に使う）。
 // 列を数分〜数十分おきに入力しながら長時間待機する運用のため、途中でアプリを
 // リロードするとメモリ上の状態だけでは消えてしまい、実際に出発した時に履歴が
@@ -1946,6 +1957,7 @@ function loadCPsFromFirebase(){
 function init(){
 const pastToggleEl=document.getElementById('dest-list-past-toggle');
 if(pastToggleEl)pastToggleEl.addEventListener('click',toggleOwnPastDests);
+laneMeasureRestore(); // 待機列の計測（📏）の途中の状態を復元（Firebaseの列移動の記録が届き始める前に、控えておいた計測を戻しておく）
 loadSettings(); renderDests(); renderCPs(); renderSpotRow(); renderWaitHistory(); renderTeamDests(); initMap(); initLocalChat(); tryFirebase();
   syncMapButtonStackLayout(); // 端末ごとの画面サイズに合わせて地図ボタン群の位置を初回調整
   restoreAppState(); // リロード後の状態復元
@@ -2020,6 +2032,8 @@ loadSettings(); renderDests(); renderCPs(); renderSpotRow(); renderWaitHistory()
   setInterval(renderRankTodayGroup,60000);
   // 今月のランキングも同じ。月が替わる時刻（1日の朝9:00）になったら、前月の値のままの行を0に切り替える（通信は発生しない）
   setInterval(renderRankMonthGroup,60000);
+  // 待機列の計測（📏）: 計測を始めて4時間たった途中の状態の削除と、画面の経過分数の更新
+  setInterval(laneMeasureTick,60000);
   // 同じ端末で複数タブ・ウィンドウを開いていた場合、あるタブで退勤しても
   // 開きっぱなしの別タブは「出勤中」のまま5秒おきに位置情報を送信し続けてしまい、
   // 仲間の地図・仲間リストからいつまでもアイコンが消えない原因になっていた。
@@ -3778,6 +3792,7 @@ function cancelEndDuty(){
 function endDutyImmediate(){
   if(!isDuty)return;
   isDuty=false;
+  try{laneMeasureFinalize(null,null);}catch(e){console.error('待機列の計測の片付けに失敗しました',e);} // 退勤したら、計測は終わり（【乗車】になった乗り場だけ残す）
   pendingWaitFinalize=null;clearBoardDep();
   // 退勤したら、実車ボタンの点滅と「【実車中】」の表示も終わらせる（休み中の画面に残さない）
   jitsushaReminderTs=null;syncStatusButtonsUi();
@@ -5023,6 +5038,7 @@ function hideStatusPopup(){
 
 function setStatus(s){
   const prev=currentStatus; currentStatus=s;
+  if(s!=='jitsusha')laneMeasureClearBoarded(); // 待機列の計測（📏）: 実車を空車に戻した時は、控えた乗車を消す
   // どの状態ボタンを押しても、実車ボタンの押し忘れの点滅は止める（詳しくは上の説明）
   jitsushaReminderTs=null;
   syncStatusButtonsUi();
@@ -5187,6 +5203,10 @@ function setStatus(s){
     // （「列移動の表示が前回から継続している」）不具合の原因になっていた。実車ボタンは
     // 必ず押される操作のため、ここでも確定させることで確実性を上げる
     if(myPoolInputActive&&hCpAll&&!staysInPool)finalizePoolMoveHistory();
+    // 待機列の計測（📏）: 実車にした乗り場と時刻を控え、プールを出たら（入力者がプールを出たあと）、自分が待っていた乗り場は
+    // 実際の出発で完了、ほかの乗り場の入力途中の状態は削除する。列移動の履歴の保存（上）と違い、列移動を入力していない人も対象
+    laneMeasureOnBoard(boardSpot,waitEndTsUsed);
+    if(hCpAll&&!staysInPool)laneMeasureLeave(boardSpot,waitEndTsUsed);
     if(db&&!testMode)db.ref('drivers/'+myId).update({waitSince:null,waitSpot:null}).catch(err=>console.error('drivers waitSince/waitSpot clear failed',err));
     renderSpotRow();
     hidePoolPanel();hidePoolHistory();syncPoolPanel();
@@ -5524,9 +5544,12 @@ function connectFirebase(config){
       const m=snap.val();if(!m)return;
       poolMoves.push(m);poolMoves.sort((a,b)=>a.ts-b.ts);
       if(poolMoves.length>200)poolMoves.shift();
+      laneMeasureOnMove(snap.key,m); // 待機列の計測（📏）: 合計に数える
       renderPoolChart();
       if(poolPanelOpen)refreshPoolHistory(null);
     });
+    // 待機列の計測（📏）: 押した直後の取り消し（undoPoolMove）を、数えた合計から引く
+    db.ref('pool_moves').limitToLast(200).on('child_removed',snap=>laneMeasureOnMoveRemoved(snap.key,snap.val()));
     db.ref('intl_pool_moves').limitToLast(50).on('child_added',snap=>{
       const m=snap.val();if(!m)return;
       intlPoolMoves.push(m);intlPoolMoves.sort((a,b)=>a.ts-b.ts);
@@ -7624,6 +7647,8 @@ function onDeparture(cp){
   // 自分が今回のプール滞在中に列移動を入力していた場合、出発（＝入力終了）の
   // タイミングでその時点までの列数を履歴として記録する
   if(cp.id==='haneda'&&myPoolInputActive&&hadConfirmedStop)finalizePoolMoveHistory();
+  // 待機列の計測（📏）: GPSでプールの出発を検知した時も、同じように片付ける（実車ボタンで控えた乗車があれば、それを使う）
+  if(cp.id==='haneda'&&hadConfirmedStop)laneMeasureLeave(currentSpotSelection,Date.now());
   // 「何号乗り場に入りましたか」のポップアップ（showPoolLaneModal）は、poolModalHandled
   // がtrueの間は再表示されない。これまではsetStatus('jitsusha')側で「実車にした
   // 時点でプールの外にいた場合のみ」リセットしていたが、実際には1〜4号乗り場は
@@ -12043,7 +12068,8 @@ function renderPoolChart(){
   let sharedStartTs=null;
   ['1号','2号','3号','4号'].forEach(spot=>{
     const el=document.getElementById('pool-info-'+spot);
-    if(el)el.innerHTML=allExpired?`${esc(spot)} −`:poolMoveIntervalsText(spot);
+    // 待機列の計測（📏）で【乗車】になった乗り場は、移動の分数の代わりに「【乗車】◯分」を出す
+    if(el)el.innerHTML=laneMeasureCellHtml(spot)||(allExpired?`${esc(spot)} −`:poolMoveIntervalsText(spot));
     const prog=poolProgress[spot];
     const progCount=allExpired?0:(prog&&prog.count?prog.count:0);
     if(progCount>0&&prog&&prog.startTs&&(sharedStartTs===null||prog.startTs<sharedStartTs)){
@@ -12425,6 +12451,346 @@ function refreshPoolHistory(focusSpot){
     const hi=m.spot===focusSpot?'color:#fff;font-weight:700':'color:var(--muted)';
     return `<span style="${hi}">${timeStr}　${m.spot}${m.lane}　${esc(m.name)}</span>`;
   }).join('<br>');
+}
+
+// ===== 待機列の計測（各乗り場の待機列を入力して、列移動の合計から「何分で乗せられたか」を計る） =====
+// 地図の🚗「プール移動記録」の「📏 待機列を入力して計測」から、1〜4号の待機列（いま何列待っているか）を入力して
+// 「計測スタート」を押す。計測の目標は、入力した待機列に、乗り場ごとの追加分（LANE_MEASURE_ADD）を足した列数。
+// 計測を始めてからの列移動の記録（+1・+2。国際線は対象外）の合計が目標に達した乗り場は、地図の列移動の表の
+// その乗り場に「【乗車】」と分数を出し、そこまでの分数を、乗り場別タブの「📏 待機列の計測」に載せる。
+// 趣旨は、自分が選んだ乗り場と、ほかの乗り場とで、乗せられるまでの時間にどのくらい差があったかを調べること。
+// ・合計は、Firebase の列移動の記録（pool_moves）が届くたびに数える。押した記録の識別子（key）を控えて、同じ記録を
+//   二重に数えない（リロードや再接続で、同じ記録がもう一度届いても大丈夫）。押した直後の取り消しは、引く
+// ・入力者がプールを出たあと（実車にしてプールを離れた時・GPSでプールの出発を検知した時）は、自分が待っていた乗り場は
+//   実際の出発で完了とし、ほかの乗り場の入力途中の状態は削除する（【乗車】になった乗り場の記録は残る）。退勤した時も同じ。
+//   出発を検知できなかった時のために、計測を始めてから4時間たった途中の状態も、自動で削除する
+// ・記録はこの端末だけに保存する（仲間には共有しない）
+const LANE_MEASURE_SPOTS=['1号','2号','3号','4号'];
+const LANE_MEASURE_ADD={'1号':1,'2号':1,'3号':2,'4号':1}; // 入力した待機列に足す列数（デフォルト）
+const LANE_MEASURE_MAX_QUEUE=99;
+const LANE_MEASURE_MAX_AGE_MS=4*3600*1000;
+const LANE_MEASURE_LOG_MAX=100;
+// 列移動の記録（lane）が「+1」「+2」のものだけが、列の移動。羽田プールへ入った列の記録（列の番号）は数えない
+function laneRowsOfMove(lane){
+  const m=/^\+([12])$/.exec(String(lane==null?'':lane));
+  return m?parseInt(m[1],10):0;
+}
+function laneMeasureMinsText(mins){return mins<1?'1分未満':`${mins}分`;}
+function laneMeasureTimeText(ts){return new Date(ts).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'});}
+function laneMeasureValid(m){
+  if(!m||typeof m!=='object'||!(m.startTs>0)||!m.stands||typeof m.stands!=='object')return false;
+  const spots=Object.keys(m.stands);
+  if(!spots.length)return false;
+  return spots.every(s=>{
+    const st=m.stands[s];
+    return LANE_MEASURE_SPOTS.includes(s)&&st&&Number.isInteger(st.queue)&&st.queue>=0&&Number.isInteger(st.add)&&st.target===st.queue+st.add&&Number.isInteger(st.rows)&&st.rows>=0;
+  });
+}
+function laneMeasureSave(){
+  try{
+    if(laneMeasure)localStorage.setItem('taxi_lane_measure',JSON.stringify(laneMeasure));
+    else localStorage.removeItem('taxi_lane_measure');
+  }catch(e){console.error('待機列の計測の保存に失敗しました',e);}
+}
+function laneMeasureLogSave(){
+  const saved=safeSaveLocalArray('taxi_lane_measure_log',laneMeasureLog,'待機列の計測の記録');
+  if(Array.isArray(saved))laneMeasureLog=saved;
+}
+function laneMeasureRestore(){
+  laneMeasure=null;
+  try{
+    const raw=JSON.parse(localStorage.getItem('taxi_lane_measure')||'null');
+    if(laneMeasureValid(raw)){raw.seen=raw.seen&&typeof raw.seen==='object'?raw.seen:{};laneMeasure=raw;}
+  }catch(e){}
+  try{
+    const l=JSON.parse(localStorage.getItem('taxi_lane_measure_log')||'[]');
+    laneMeasureLog=Array.isArray(l)?l.filter(r=>r&&r.startTs>0&&r.results&&typeof r.results==='object'):[];
+  }catch(e){laneMeasureLog=[];}
+  laneMeasureExpireIfOld();
+  laneMeasureRefresh();
+}
+function laneMeasureRefresh(){
+  try{renderPoolChart();}catch(e){console.error(e);}
+  try{renderLaneMeasureBtn();}catch(e){console.error(e);}
+  try{renderLaneMeasureLog();}catch(e){console.error(e);}
+  try{if(laneMeasureModalOpen())renderLaneMeasureModal(true);}catch(e){console.error(e);}
+}
+// 列移動の記録が届いた時（Firebaseのpool_movesのchild_added。起動時・再接続時は、すでにある記録も届く）
+function laneMeasureOnMove(key,m){
+  const lm=laneMeasure;
+  if(!lm||!key||!m)return;
+  const st=lm.stands[m.spot];
+  const n=laneRowsOfMove(m.lane);
+  if(!st||!n||!(m.ts>=lm.startTs)||lm.seen[key])return;
+  lm.seen[key]={spot:m.spot,n,ts:m.ts};
+  st.rows+=n;
+  let justDone=false;
+  if(!st.doneTs&&st.rows>=st.target){
+    st.doneTs=m.ts;
+    st.mins=Math.max(0,Math.round((m.ts-lm.startTs)/60000));
+    justDone=true;
+  }
+  laneMeasureSave();
+  laneMeasureRefresh();
+  if(justDone)toast(`🚕 ${m.spot} 【乗車】 ${laneMeasureMinsText(st.mins)}`);
+}
+// 列移動の記録が消えた時。押した直後の取り消し（undoPoolMove）は、数えた分を引く。5分以上操作が無かった時の自動整理
+// （cleanupExpiredProgressIfNeeded）でも古い記録が消えるが、これは取り消しではないので、数え直さない。見分け方は2つ:
+// ・記録の古さ: 自動整理で消えるのは、5分より前の記録だけ。5分以内に消えた記録を、取り消しとみなす
+// ・その乗り場の入力（pool_progress）: 自動整理は、先に4乗り場の入力を全部消してから、古い記録を消す。取り消しは、入力を残したまま
+//   記録だけを消す。端末の時計がずれていて、古さだけでは見分けがつかない時のために、入力が残っていることも条件にする
+function laneMeasureOnMoveRemoved(key,m){
+  const lm=laneMeasure;
+  if(!lm)return;
+  const c=lm.seen[key];
+  if(!c||Date.now()-c.ts>PROGRESS_TIMEOUT_MS||!poolProgress[c.spot])return;
+  delete lm.seen[key];
+  const st=lm.stands[c.spot];
+  if(st){
+    st.rows=Math.max(0,st.rows-c.n);
+    if(st.doneTs&&st.rows<st.target){st.doneTs=null;st.mins=null;}
+  }
+  laneMeasureSave();
+  laneMeasureRefresh();
+}
+// 実車にした時（プールの中のまま実車にした場合を含む）。どの乗り場から乗せたかと、その時刻を控える。実際にプールを出た時に使う
+function laneMeasureOnBoard(spot,ts){
+  const lm=laneMeasure;
+  if(!lm||!spot)return;
+  lm.boarded={spot,ts:ts||Date.now()};
+  laneMeasureSave();
+}
+// 実車を空車に戻した時（押し間違い・降車）は、控えた乗車を消す
+function laneMeasureClearBoarded(){
+  const lm=laneMeasure;
+  if(!lm||!lm.boarded)return;
+  delete lm.boarded;
+  laneMeasureSave();
+}
+// 入力者がプールを出た時。控えた乗車（実車にした乗り場と時刻）があればそれを、無ければ引数を、自分の乗り場・出発の時刻とする
+function laneMeasureLeave(ownSpot,endTs){
+  const lm=laneMeasure;
+  if(!lm)return;
+  laneMeasureFinalize((lm.boarded&&lm.boarded.spot)||ownSpot||null,(lm.boarded&&lm.boarded.ts)||endTs||Date.now());
+}
+function laneMeasureExpireIfOld(){
+  if(laneMeasure&&Date.now()-laneMeasure.startTs>LANE_MEASURE_MAX_AGE_MS)laneMeasureFinalize(null,null);
+}
+// 計測を終える。【乗車】になった乗り場の記録は残し、まだの乗り場の入力途中の状態は削除する。
+// プールを出た時は、自分が待っていた乗り場（ownSpot）を、実際の出発（endTs）で完了にする（それ以外の終わり方は、null・nullで呼ぶ）
+function laneMeasureFinalize(ownSpot,endTs){
+  const lm=laneMeasure;
+  if(!lm)return;
+  const start=lm.startTs;
+  const own=ownSpot&&lm.stands[ownSpot]?ownSpot:null;
+  if(own&&endTs>start&&!lm.stands[own].doneTs){
+    const st=lm.stands[own];
+    st.doneTs=endTs;st.mins=Math.round((endTs-start)/60000);st.byDeparture=true;
+  }
+  const results={};
+  LANE_MEASURE_SPOTS.forEach(s=>{
+    const st=lm.stands[s];
+    if(st&&st.doneTs)results[s]={queue:st.queue,add:st.add,target:st.target,rows:st.rows,mins:st.mins,doneTs:st.doneTs,byDeparture:!!st.byDeparture};
+  });
+  if(Object.keys(results).length){
+    const actual=ownSpot&&endTs>start?Math.round((endTs-start)/60000):null;
+    laneMeasureLog.push({ts:start,startTs:start,endTs:endTs>start?endTs:Date.now(),chosen:ownSpot||lm.chosenAtStart||null,actualMins:actual,results});
+    if(laneMeasureLog.length>LANE_MEASURE_LOG_MAX)laneMeasureLog=laneMeasureLog.slice(-LANE_MEASURE_LOG_MAX);
+    laneMeasureLogSave();
+  }
+  laneMeasure=null;
+  laneMeasureSave();
+  laneMeasureRefresh();
+}
+// 計測スタート。queues={'1号':待機列,…}（空欄の乗り場は入れない）。いま計測中なら、【乗車】になった乗り場だけ残して、新しく始める
+function startLaneMeasure(queues){
+  const stands={};
+  LANE_MEASURE_SPOTS.forEach(s=>{
+    if(!Number.isInteger(queues[s])||queues[s]<0)return;
+    stands[s]={queue:queues[s],add:LANE_MEASURE_ADD[s],target:queues[s]+LANE_MEASURE_ADD[s],rows:0,doneTs:null,mins:null,byDeparture:false};
+  });
+  if(!Object.keys(stands).length)return false;
+  if(laneMeasure)laneMeasureFinalize(null,null);
+  laneMeasure={startTs:Date.now(),chosenAtStart:currentSpotSelection||null,stands,seen:{}};
+  laneMeasureSave();
+  laneMeasureModalMode='status';
+  laneMeasureRefresh();
+  toast('📏 計測をスタートしました（'+Object.keys(stands).map(s=>`${s}${stands[s].target}列`).join('・')+'）');
+  return true;
+}
+function stopLaneMeasure(){
+  if(!laneMeasure)return;
+  if(!confirm('計測をやめますか？\n【乗車】になった乗り場の記録は残り、まだの乗り場の途中の状態は消えます'))return;
+  laneMeasureFinalize(null,null);
+  toast('📏 計測をやめました');
+}
+function laneMeasureTick(){
+  laneMeasureExpireIfOld();
+  try{renderLaneMeasureBtn();}catch(e){}
+  try{if(laneMeasureModalOpen()&&laneMeasureModalMode==='status')renderLaneMeasureModal(true);}catch(e){}
+  try{if(laneMeasure)renderLaneMeasureLog();}catch(e){}
+}
+// 地図の列移動の表（各乗り場のセル）。【乗車】になった乗り場は、移動の分数の代わりに「【乗車】◯分」を出す
+function laneMeasureCellHtml(spot){
+  const st=laneMeasure&&laneMeasure.stands[spot];
+  if(!st||!st.doneTs)return '';
+  return `${esc(spot)} <b style="color:var(--green)">【乗車】</b>${esc(laneMeasureMinsText(st.mins))}`;
+}
+function renderLaneMeasureBtn(){
+  const b=document.getElementById('lane-measure-btn');
+  if(!b)return;
+  if(!laneMeasure){
+    b.textContent='📏 待機列を入力して計測';
+    b.style.borderColor='';b.style.color='';
+    return;
+  }
+  const stands=Object.values(laneMeasure.stands);
+  b.textContent=`📏 計測中（${stands.filter(st=>st.doneTs).length}/${stands.length}乗り場が【乗車】）・タップで確認`;
+  b.style.borderColor='var(--green)';b.style.color='var(--green)';
+}
+// ---- 入力・確認の画面（地図の🚗パネルの「📏」から開く）
+let laneMeasureModalMode='input'; // 'input'＝待機列の入力／'status'＝計測中の確認／'ended'＝計測が終わった
+function laneMeasureModalOpen(){
+  const m=document.getElementById('lane-measure-modal');
+  return !!m&&m.style.display==='flex';
+}
+function openLaneMeasureModal(){
+  laneMeasureExpireIfOld();
+  laneMeasureModalMode=laneMeasure?'status':'input';
+  renderLaneMeasureModal();
+  const m=document.getElementById('lane-measure-modal');
+  if(m)m.style.display='flex';
+}
+function closeLaneMeasureModal(){
+  const m=document.getElementById('lane-measure-modal');
+  if(m)m.style.display='none';
+}
+function showLaneMeasureInput(){
+  laneMeasureModalMode='input';
+  renderLaneMeasureModal();
+}
+function laneMeasureInputHtml(){
+  const rows=LANE_MEASURE_SPOTS.map(s=>`
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+      <div style="width:44px;font-size:15px;font-weight:800">${s}</div>
+      <input id="lm-q-${s}" type="number" inputmode="numeric" min="0" max="${LANE_MEASURE_MAX_QUEUE}" step="1" placeholder="待機列"
+        style="flex:1;min-width:0;padding:9px 10px;border-radius:10px;border:1px solid var(--border);background:var(--surface2);color:var(--text);font-size:16px;font-family:inherit">
+      <div style="font-size:12px;color:var(--muted);white-space:nowrap">列 ＋${LANE_MEASURE_ADD[s]}列</div>
+    </div>`).join('');
+  return `
+    <div style="font-size:12px;color:var(--muted);line-height:1.6;margin-bottom:12px">各乗り場の<b>待機列</b>（いま何列待っているか）を入力して「計測スタート」を押すと、列移動の記録（+1・+2）の合計が、<b>入力した列＋右の追加分</b>に達するまでの時間を、乗り場ごとに計ります。空欄の乗り場は計りません。</div>
+    ${rows}
+    <div id="lm-err" style="display:none;font-size:12px;color:var(--red);margin-bottom:8px"></div>
+    <div style="display:flex;gap:8px;margin-top:4px">
+      <button onclick="confirmStartLaneMeasure()" class="btn btn-p" style="flex:1;padding:12px;font-size:14px">計測スタート</button>
+      <button onclick="closeLaneMeasureModal()" class="btn btn-g" style="flex:1;padding:12px;font-size:14px">キャンセル</button>
+    </div>`;
+}
+function laneMeasureStatusHtml(){
+  const lm=laneMeasure;
+  const elapsed=Math.max(0,Math.floor((Date.now()-lm.startTs)/60000));
+  const rows=LANE_MEASURE_SPOTS.filter(s=>lm.stands[s]).map(s=>{
+    const st=lm.stands[s];
+    const res=st.doneTs
+      ?`<b style="color:var(--green)">【乗車】</b>${esc(laneMeasureMinsText(st.mins))}`
+      :`<span style="color:var(--muted)">計測中（あと${Math.max(0,st.target-st.rows)}列）</span>`;
+    return `<tr><td style="padding:5px 4px;font-weight:800">${s}</td><td style="padding:5px 4px">${st.queue}＋${st.add}＝${st.target}列</td><td style="padding:5px 4px">${st.rows}列</td><td style="padding:5px 4px">${res}</td></tr>`;
+  }).join('');
+  return `
+    <div style="font-size:12px;color:var(--muted);line-height:1.6;margin-bottom:10px">計測中です（${laneMeasureTimeText(lm.startTs)}にスタート・経過${elapsed}分）。列移動（+1・+2）の合計が目標の列に達した乗り場は、【乗車】と出ます。</div>
+    <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:12px">
+      <tr style="color:var(--muted);text-align:left"><th style="padding:3px 4px;font-weight:600">乗り場</th><th style="padding:3px 4px;font-weight:600">目標（待機列＋追加）</th><th style="padding:3px 4px;font-weight:600">移動</th><th style="padding:3px 4px;font-weight:600">結果</th></tr>
+      ${rows}
+    </table>
+    <div style="display:flex;gap:8px;margin-bottom:8px">
+      <button onclick="showLaneMeasureInput()" class="btn btn-g" style="flex:1;padding:10px;font-size:12px">📝 入力し直して計り直す</button>
+      <button onclick="stopLaneMeasure()" class="btn btn-d" style="flex:1;padding:10px;font-size:12px">⏹ 計測をやめる</button>
+    </div>
+    <button onclick="closeLaneMeasureModal()" class="btn btn-g" style="width:100%;padding:10px;font-size:13px">閉じる</button>`;
+}
+function laneMeasureEndedHtml(){
+  return `
+    <div style="font-size:13px;line-height:1.7;margin-bottom:14px">計測は終わりました。【乗車】になった乗り場の記録は、下部ナビ「乗り場別」の「📏 待機列の計測」に載っています。</div>
+    <div style="display:flex;gap:8px">
+      <button onclick="showLaneMeasureInput()" class="btn btn-p" style="flex:1;padding:12px;font-size:14px">新しく計測する</button>
+      <button onclick="closeLaneMeasureModal()" class="btn btn-g" style="flex:1;padding:12px;font-size:14px">閉じる</button>
+    </div>`;
+}
+// fromRefresh=true（記録が届いた・1分おきの更新）の時は、入力中の数字を消さないよう、入力の画面は作り直さない
+function renderLaneMeasureModal(fromRefresh){
+  const body=document.getElementById('lane-measure-body');
+  if(!body)return;
+  if(laneMeasureModalMode==='status'&&!laneMeasure)laneMeasureModalMode='ended';
+  if(laneMeasureModalMode==='input'){
+    if(fromRefresh)return;
+    body.innerHTML=laneMeasureInputHtml();
+  }else if(laneMeasureModalMode==='status'){
+    body.innerHTML=laneMeasureStatusHtml();
+  }else{
+    body.innerHTML=laneMeasureEndedHtml();
+  }
+}
+function confirmStartLaneMeasure(){
+  const queues={};
+  let bad=null;
+  LANE_MEASURE_SPOTS.forEach(s=>{
+    const el=document.getElementById('lm-q-'+s);
+    const raw=el?String(el.value).trim():'';
+    if(raw==='')return;
+    if(!/^\d{1,2}$/.test(raw)){if(!bad)bad=s;return;}
+    queues[s]=parseInt(raw,10);
+  });
+  const err=document.getElementById('lm-err');
+  const showErr=msg=>{if(err){err.textContent=msg;err.style.display='block';}};
+  if(bad){showErr(`⚠️ ${bad}の待機列は、0〜${LANE_MEASURE_MAX_QUEUE}の整数で入力してください`);return;}
+  if(!Object.keys(queues).length){showErr('⚠️ 計る乗り場の待機列を、1つ以上入力してください');return;}
+  startLaneMeasure(queues);
+}
+// ---- 乗り場別タブの「📏 待機列の計測」
+function laneMeasureRecordHtml(r,active){
+  const results=r.results||{};
+  const chosen=r.chosen&&results[r.chosen]?r.chosen:null;
+  const base=chosen?results[chosen].mins:null;
+  const dateStr=jpDateLabel(r.startTs);
+  const range=`${laneMeasureTimeText(r.startTs)}〜${active?'':laneMeasureTimeText(r.endTs||r.startTs)}`;
+  const info=[];
+  if(r.chosen)info.push(`選んだ乗り場: ${esc(r.chosen)}${chosen?'':'（計測なし）'}`);
+  if(r.actualMins!=null)info.push(`実際に出発したのは、スタートの${r.actualMins}分後`);
+  const lines=LANE_MEASURE_SPOTS.filter(s=>results[s]).map(s=>{
+    const x=results[s];
+    let diff='';
+    if(base!=null&&s!==chosen){
+      const d=x.mins-base;
+      diff=`<span style="color:${d<0?'var(--green)':d>0?'var(--red)':'var(--muted)'}">（${d>0?'+':d<0?'−':'±'}${Math.abs(d)}分）</span>`;
+    }
+    return `<div style="font-size:12px;word-break:break-all">${s===chosen?'<span style="color:var(--gold)">★</span>':''}<b>${s}</b> <b style="color:var(--green)">【乗車】</b>${esc(laneMeasureMinsText(x.mins))}${x.byDeparture?'（実際の出発）':''}${diff} <span style="color:var(--muted);font-size:10px">待機列${x.queue}＋${x.add}＝${x.target}列</span></div>`;
+  }).join('');
+  return `<div style="padding:8px 0;border-bottom:1px solid var(--border)">
+     <div style="display:flex;align-items:center;gap:8px">
+      <div style="flex:1;font-size:12px;color:var(--muted)">${dateStr} ${range}${active?'<span style="margin-left:6px;color:var(--green);font-weight:700">計測中</span>':''}</div>
+      ${active?'':`<button onclick="deleteLaneMeasureRecord(${r.startTs})" style="background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:11px;color:var(--red);cursor:pointer;flex-shrink:0">削除</button>`}
+     </div>
+     ${info.length?`<div style="font-size:11px;color:var(--muted);margin-top:3px">${info.join('　')}</div>`:''}
+     <div style="display:flex;flex-direction:column;gap:2px;margin-top:4px">${lines||'<div style="font-size:11px;color:var(--muted)">まだ【乗車】になった乗り場はありません</div>'}</div>
+    </div>`;
+}
+function renderLaneMeasureLog(){
+  const el=document.getElementById('lane-measure-log');
+  if(!el)return;
+  const cards=[];
+  if(laneMeasure){
+    const results={};
+    LANE_MEASURE_SPOTS.forEach(s=>{const st=laneMeasure.stands[s];if(st&&st.doneTs)results[s]={queue:st.queue,add:st.add,target:st.target,mins:st.mins};});
+    cards.push(laneMeasureRecordHtml({startTs:laneMeasure.startTs,chosen:laneMeasure.chosenAtStart,actualMins:null,results},true));
+  }
+  laneMeasureLog.slice().sort((a,b)=>b.startTs-a.startTs).slice(0,30).forEach(r=>cards.push(laneMeasureRecordHtml(r,false)));
+  el.innerHTML=cards.length?cards.join(''):'<div style="font-size:12px;color:var(--muted);padding:6px 0">記録はまだありません</div>';
+}
+function deleteLaneMeasureRecord(startTs){
+  if(!confirm('この計測の記録を削除しますか？'))return;
+  laneMeasureLog=laneMeasureLog.filter(r=>r.startTs!==startTs);
+  laneMeasureLogSave();
+  renderLaneMeasureLog();
 }
 
 // ===== 承認制度 =====
@@ -13346,7 +13712,7 @@ function showPage(name,btn){
   }
   if(name==='settings'){renderNotifToggle();}
   if(name==='ranking'){renderRankingPage();}
-  if(name==='spotdest'){renderSpotDestTable();renderSpotWaitStats();renderPoolMoveHistoryLog();}
+  if(name==='spotdest'){renderSpotDestTable();renderSpotWaitStats();renderLaneMeasureLog();renderPoolMoveHistoryLog();}
   if(name==='chat'){
     chatOnPage=true;unreadChatCount=0;updateChatBadge();
     setTimeout(()=>{const c=document.getElementById('chat-msgs');c.scrollTop=c.scrollHeight;},60);
@@ -13427,6 +13793,8 @@ setInterval(()=>{
 
 init();
 window.addEventListener('load',()=>{
+  // 待機列の計測（📏）: init()の時点では、🚗パネルのボタン等（このスクリプトより後ろのHTML）がまだ無いため、読み込みが終わってから、復元した計測の表示を整える
+  try{laneMeasureRefresh();}catch(e){console.error(e);}
   setTimeout(()=>{if(leafletMap){leafletMap.invalidateSize();leafletMap.setView([35.5494,139.7798],13);}},500);
   setTimeout(()=>{if(leafletMap)leafletMap.invalidateSize();},1500);
 });
@@ -13448,6 +13816,7 @@ window.addEventListener('load',()=>{
     <button id="pool-btn-3号_2" onclick="recordProgress('3号',2)" class="pool-btn">3号 +2</button>
     <button id="pool-btn-4号_2" onclick="recordProgress('4号',2)" class="pool-btn">4号 +2</button>
   </div>
+  <button id="lane-measure-btn" onclick="openLaneMeasureModal()" class="pool-btn" style="width:100%;margin-bottom:8px">📏 待機列を入力して計測</button>
   <button onclick="recordIntlPoolMove()" class="pool-btn" style="width:100%;margin-bottom:8px">✈️ 国際線 2列移動</button>
   <!-- 取り消しボタン -->
   <button id="pool-undo-btn" onclick="undoPoolMove()" style="display:none;width:100%;margin-bottom:8px;
