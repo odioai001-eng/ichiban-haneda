@@ -44,7 +44,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- v20261202-2 -->
+<!-- v20261202-3 -->
 <title>イチバン羽田チームアプリ</title>
 <link rel="apple-touch-icon" href="https://odioai001-eng.github.io/ichiban-haneda/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1665,7 +1665,7 @@ const FIREBASE_CONFIG = {
 };
 // 修正をpushしても、アプリを起動しっぱなしだと古いプログラムのまま動き続けてしまうため、
 // サーバー側のこの値が変わったら「更新があります」バナーで気づけるようにする
-const APP_BUILD='20261202-2';
+const APP_BUILD='20261202-3';
 // 各自のスマホが計算して送る「本日・今月の売上」（team_sales）の計算方法の版。計算方法を直したときだけ上げる。
 // 1 = 月末に始めた夜勤の売上が今月に混ざる／本日に前の営業日の売上が出る不具合が残っていた版（calcVerを送らない）
 // 2 = それらを直した版。仲間の画面は、各自のスマホが送った値をそのまま表示するため、更新していないスマホの値は、
@@ -12224,12 +12224,13 @@ function renderPoolChart(){
   let sharedStartTs=null;
   ['1号','2号','3号','4号'].forEach(spot=>{
     const el=document.getElementById('pool-info-'+spot);
-    // 待機列の計測（📏）で目標の列に達した乗り場は、移動の分数の代わりに「【待機】◯分」を出す。計測中でまだの乗り場は、マスの右端に「あと◯列」を出す
+    // マスの左は、いつも「乗り場名＋何分で列移動したかの分数」。待機列の計測（📏）の最中は、マスの右端に、まだの乗り場は「あと◯列」、目標の列に達した乗り場は「【待機】◯分」を出す
+    // （目標の列に達した乗り場でも、何分で列移動したかの分数は、左に出したままにする）
     if(el){
-      const left=laneMeasureCellHtml(spot)||(allExpired?`${esc(spot)} −`:poolMoveIntervalsText(spot));
-      const remain=laneMeasureRemainHtml(spot);
-      // 左（乗り場名と分数）は、長い時は、その中だけ横にスクロールできる。右端の「あと◯列」は、動かさない
-      el.innerHTML=remain?`<div style="display:flex;align-items:baseline;gap:4px"><div style="flex:1 1 auto;min-width:0;overflow-x:auto">${left}</div>${remain}</div>`:left;
+      const left=allExpired?`${esc(spot)} −`:poolMoveIntervalsText(spot);
+      const right=laneMeasureRemainHtml(spot)||laneMeasureDoneHtml(spot);
+      // 左（乗り場名と分数）は、長い時は、その中だけ横にスクロールできる。右端の「あと◯列」「【待機】◯分」は、動かさない
+      el.innerHTML=right?`<div style="display:flex;align-items:baseline;gap:4px"><div style="flex:1 1 auto;min-width:0;overflow-x:auto">${left}</div>${right}</div>`:left;
     }
     const prog=poolProgress[spot];
     const progCount=allExpired?0:(prog&&prog.count?prog.count:0);
@@ -12837,11 +12838,11 @@ function laneMeasureTick(){
   laneMeasureExpireIfOld();
   try{if(laneMeasure)renderLaneMeasureLog();}catch(e){}
 }
-// 地図の列移動の表（各乗り場のセル）。目標の列に達した乗り場は、移動の分数の代わりに「【待機】◯分」を出す
-function laneMeasureCellHtml(spot){
+// 地図の列移動の表（各乗り場のマス）の右端。計測中で、目標の列に達した乗り場に「【待機】◯分」を出す（何分で列移動したかの分数は、マスの左に、そのまま出す）
+function laneMeasureDoneHtml(spot){
   const st=laneMeasure&&laneMeasure.stands[spot];
   if(!st||!st.doneTs)return '';
-  return `${esc(spot)} <b style="color:var(--green)">【待機】</b>${esc(laneMeasureMinsText(st.mins))}`;
+  return `<span style="flex:none;font-size:12px;font-weight:800;white-space:nowrap"><b style="color:var(--green)">【待機】</b>${esc(laneMeasureMinsText(st.mins))}</span>`;
 }
 // 地図の列移動の表（各乗り場のマス）の右端。計測中で、まだ目標の列に達していない乗り場に「あと◯列」（目標の列数まで、あと何列移動するか）を出す
 function laneMeasureRemainHtml(spot){
