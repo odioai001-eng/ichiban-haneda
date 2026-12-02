@@ -44,7 +44,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- v20261201-6 -->
+<!-- v20261202-1 -->
 <title>イチバン羽田チームアプリ</title>
 <link rel="apple-touch-icon" href="https://odioai001-eng.github.io/ichiban-haneda/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1665,7 +1665,7 @@ const FIREBASE_CONFIG = {
 };
 // 修正をpushしても、アプリを起動しっぱなしだと古いプログラムのまま動き続けてしまうため、
 // サーバー側のこの値が変わったら「更新があります」バナーで気づけるようにする
-const APP_BUILD='20261201-6';
+const APP_BUILD='20261202-1';
 // 各自のスマホが計算して送る「本日・今月の売上」（team_sales）の計算方法の版。計算方法を直したときだけ上げる。
 // 1 = 月末に始めた夜勤の売上が今月に混ざる／本日に前の営業日の売上が出る不具合が残っていた版（calcVerを送らない）
 // 2 = それらを直した版。仲間の画面は、各自のスマホが送った値をそのまま表示するため、更新していないスマホの値は、
@@ -5434,6 +5434,8 @@ function connectFirebase(config){
           destinations.sort((a,b)=>(b.ts||0)-(a.ts||0));
           saveDests();
         }
+        // 共有のデータベースの自分のカードに運賃が無く、この端末のカードにはある時は、書き足す
+        fixOwnRemoteFare();
       }catch(syncErr){
         console.error('team_dests local sync error',syncErr);
       }
@@ -6045,8 +6047,10 @@ async function reverseGeocode(lat,lng){
     const addr=formatJpAddress(await nominatimReverse(lat,lng));
     if(addr)return addr;
   }catch(e){}
-  return `${lat.toFixed(4)},${lng.toFixed(4)}`;
+  return coordAddrText(lat,lng);
 }
+// 住所が取れなかった時に、住所の代わりに出す「緯度,経度」の文字
+function coordAddrText(lat,lng){return `${lat.toFixed(4)},${lng.toFixed(4)}`;}
 
 // 仲間の状況欄に表示する「現在地の住所」。Nominatim（無料の逆ジオコーディングAPI）の
 // 利用規約（1秒あたり1リクエストまで）を守るため、キューで直列に処理し、
@@ -6142,15 +6146,48 @@ function updateFollowAddrBar(){
 }
 setInterval(()=>{try{updateFollowAddrBar();}catch(e){}},2000);
 
+// 降車（と乗車）の住所の取得に待てる時間。これを過ぎても取れない時は、先に「緯度,経度」の文字でカードを作り、住所が取れたら、あとで
+// 差し替える（fillLateTripAddr）。以前は、取れるまで待っていたため、電波が弱いと、カードができるのが遅れ、その間に登録した運賃・
+// 決済方法が、カードに付かなかった（運賃記録＝合計には入るので、合計は合っているのに、カードだけ空になった）。待たないので、
+// 住所がいつまでも取れなくても、カードは必ずできる
+const TRIP_ADDR_WAIT_MS=8000;
+// 住所を取る。TRIP_ADDR_WAIT_MS 以内に取れなければ、先に緯度,経度の文字を返し、本物の住所の取得は late（Promise）で渡す
+function reverseGeocodeForTrip(lat,lng){
+  const p=reverseGeocode(lat,lng);
+  return new Promise(resolve=>{
+    let settled=false;
+    const timer=setTimeout(()=>{if(settled)return;settled=true;resolve({addr:coordAddrText(lat,lng),late:p});},TRIP_ADDR_WAIT_MS);
+    p.then(addr=>{if(settled)return;settled=true;clearTimeout(timer);resolve({addr,late:null});},
+      ()=>{if(settled)return;settled=true;clearTimeout(timer);resolve({addr:coordAddrText(lat,lng),late:null});});
+  });
+}
+// 先に「緯度,経度」で出した住所が、あとから取れた時に、カードの住所を差し替える。手で直した住所は、そのまま（差し替えない）。
+// 降車の住所は、乗り場別タブの集計（住所が取れていなかった記録の時には、できなかった分）も、ここで行う
+function fillLateTripAddr(ts,field,coordText,latePromise,afterFill){
+  latePromise.then(addr=>{
+    if(!addr||isCoordText(addr))return; // 取れなかった（そのまま）
+    const d=destinations.find(x=>x&&x.type==='trip'&&x.ts===ts);
+    if(!d||d[field]!==coordText)return; // カードが無い、または、手で直した
+    d[field]=addr;
+    saveDests();renderDests();
+    if(db&&isRankingOptedIn()){
+      db.ref('team_dests/'+myId).orderByChild('ts').equalTo(ts).once('value',snap=>{
+        snap.forEach(child=>child.ref.update({[field]:addr}));
+      });
+    }
+    if(afterFill)afterFill(d,addr);
+  }).catch(err=>console.error('late trip address failed',err));
+}
 async function createTripEntry(alightLat,alightLng,presetTs,fallbackBoardTs,skipSpotDestStat){
   const saved=boardInfo; // capture before async
   const alightTime=new Date().toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'});
   const now=new Date();
   const dateStr=now.toLocaleDateString('ja-JP',{month:'2-digit',day:'2-digit'});
-  const [alightAddr,boardAddr]=await Promise.all([
-    reverseGeocode(alightLat,alightLng),
-    saved&&saved.lat!==null?reverseGeocode(saved.lat,saved.lng):Promise.resolve(null)
+  const [alightGeo,boardGeo]=await Promise.all([
+    reverseGeocodeForTrip(alightLat,alightLng),
+    saved&&saved.lat!==null?reverseGeocodeForTrip(saved.lat,saved.lng):Promise.resolve({addr:null,late:null})
   ]);
+  const alightAddr=alightGeo.addr,boardAddr=boardGeo.addr;
   // boardInfoが失われていても、実車開始時刻（fallbackBoardTs）があれば、乗車時刻だけは正確に残す
   const fallbackBoardTime=fallbackBoardTs?new Date(fallbackBoardTs).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'}):'−';
   const entry={
@@ -6166,6 +6203,8 @@ async function createTripEntry(alightLat,alightLng,presetTs,fallbackBoardTs,skip
     dateStr,ts:presetTs||now.getTime(),
     ...(testMode?{test:true}:{})
   };
+  // カードができる前に運賃を登録していた時（attachFareToTripが預かっているもの）は、ここで付ける。共有のデータベースへの最初の送信にも入る
+  takePendingFare(entry);
   destinations.push(entry);
   saveDests();renderDests();
   pushDestToFirebase(entry);
@@ -6173,6 +6212,9 @@ async function createTripEntry(alightLat,alightLng,presetTs,fallbackBoardTs,skip
   // GPS誤作動を疑って乗り場別送先リストの集計対象から除外する
   if(!skipSpotDestStat)recordSpotDestStat(entry.boardSpot,entry.alightAddr);
   toast('📍 行き先を記録しました');
+  // 住所が取れずに「緯度,経度」で出した分は、あとから取れた時に差し替える
+  if(alightGeo.late)fillLateTripAddr(entry.ts,'alightAddr',entry.alightAddr,alightGeo.late,(d,addr)=>{if(!skipSpotDestStat)recordSpotDestStat(d.boardSpot,addr);});
+  if(boardGeo.late)fillLateTripAddr(entry.ts,'boardAddr',entry.boardAddr,boardGeo.late);
 }
 
 // 住所文字列から市区町村（〇〇区・〇〇市など）だけを取り出す
@@ -8800,35 +8842,56 @@ function confirmFareModal(){
  document.getElementById('fare-modal').style.display='none';
 }
 
+// カードがまだ無い間（住所の取得が終わっていない間）に登録された運賃などの預かり（キーはカードのts）。カードができた時に、
+// createTripEntry が付ける（takePendingFare）。以前は、0.5秒おきに8回（約4秒）だけ待って、黙って諦めていたため、住所の取得が
+// 遅いと、運賃記録（合計）には入るのに、カードには運賃・決済方法が付かなかった
+const pendingFareAttach=new Map();
+// 運賃・決済方法・高速代を、送り先のカード1件（オブジェクト）に書く
+function setFareFieldsOnTrip(d,fare,paymentMethod,etc,splitPayments,etcPaymentMethod){
+ d.fare=fare;
+ if(paymentMethod)d.paymentMethod=paymentMethod;
+ else if(splitPayments)d.paymentMethod=null;
+ if(splitPayments&&splitPayments.length)d.splitPayments=splitPayments;
+ else delete d.splitPayments;
+ // 運賃記録と同時に入力した高速代（ETC）も送り先の記録に残しておく。以前は
+ // taxi_fare_log側にしか保存されず、後から「送り先」タブでその回の高速代を
+ // 確認する手段が無かった（運賃欄に高速代を混ぜて入力してしまうミスに気づけ
+ // なかった）ため、ここでも保持するようにする
+ if(etc)d.etc=etc;
+ // ETCが運賃と別の支払い方法だった場合だけ記録する。未指定なら運賃と同じ
+ // 方法として扱う（既存のdestinationsとの後方互換のため、この場合はキーを
+ // 残さない）
+ if(etcPaymentMethod)d.etcPaymentMethod=etcPaymentMethod;
+ else delete d.etcPaymentMethod;
+}
+// できたばかりのカードに、預かっている運賃があれば付ける（付けたらtrue）
+function takePendingFare(d){
+ const p=d&&pendingFareAttach.get(d.ts);
+ if(!p)return false;
+ pendingFareAttach.delete(d.ts);
+ setFareFieldsOnTrip(d,p.fare,p.paymentMethod,p.etc,p.splitPayments,p.etcPaymentMethod);
+ return true;
+}
 function attachFareToTrip(tripTs,fare,retryCount,paymentMethod,etc,splitPayments,etcPaymentMethod){
  if(!tripTs)return;
  retryCount=retryCount||0;
  const idx=destinations.findIndex(d=>d.ts===tripTs);
  if(idx>=0){
-  destinations[idx].fare=fare;
-  if(paymentMethod)destinations[idx].paymentMethod=paymentMethod;
-  else if(splitPayments)destinations[idx].paymentMethod=null;
-  if(splitPayments&&splitPayments.length)destinations[idx].splitPayments=splitPayments;
-  else delete destinations[idx].splitPayments;
-  // 運賃記録と同時に入力した高速代（ETC）も送り先の記録に残しておく。以前は
-  // taxi_fare_log側にしか保存されず、後から「送り先」タブでその回の高速代を
-  // 確認する手段が無かった（運賃欄に高速代を混ぜて入力してしまうミスに気づけ
-  // なかった）ため、ここでも保持するようにする
-  if(etc)destinations[idx].etc=etc;
-  // ETCが運賃と別の支払い方法だった場合だけ記録する。未指定なら運賃と同じ
-  // 方法として扱う（既存のdestinationsとの後方互換のため、この場合はキーを
-  // 残さない）
-  if(etcPaymentMethod)destinations[idx].etcPaymentMethod=etcPaymentMethod;
-  else delete destinations[idx].etcPaymentMethod;
+  pendingFareAttach.delete(tripTs);
+  setFareFieldsOnTrip(destinations[idx],fare,paymentMethod,etc,splitPayments,etcPaymentMethod);
   saveDests();renderDests();
   if(db&&isRankingOptedIn()){
    db.ref('team_dests/'+myId).orderByChild('ts').equalTo(tripTs).once('value',snap=>{
     snap.forEach(child=>child.ref.update({fare,paymentMethod:paymentMethod||null,etc:etc||null,splitPayments:splitPayments||null,etcPaymentMethod:etcPaymentMethod||null}));
    });
   }
- }else if(retryCount<8){
-  // 住所取得の非同期処理がまだ終わっていない場合は少し待って再試行
-  setTimeout(()=>attachFareToTrip(tripTs,fare,retryCount+1,paymentMethod,etc,splitPayments,etcPaymentMethod),500);
+ }else{
+  // カードがまだ無い（住所の取得が終わっていない）。カードができた時に付けるよう、預かっておく（createTripEntry → takePendingFare）。
+  // 0.5秒おきの取り直しは、ほかの経路でカードができた時のために残す（預かりが済んだら、やめる）
+  pendingFareAttach.set(tripTs,{fare,paymentMethod,etc,splitPayments,etcPaymentMethod});
+  if(retryCount<8){
+   setTimeout(()=>{if(pendingFareAttach.has(tripTs))attachFareToTrip(tripTs,fare,retryCount+1,paymentMethod,etc,splitPayments,etcPaymentMethod);},500);
+  }
  }
 }
 
@@ -8844,8 +8907,9 @@ async function editTripFare(ts){
  if(val===null)return;
  const fare=parseInt(val)||0;
  destinations[idx].fare=fare;
- saveDests();renderDests();
+ // 運賃記録を先に直す。先にカードを描くと、運賃を0にした時に、運賃記録に残っている前の運賃が、カードへ書き写されて（backfillDestFromFareLog）戻ってしまう
  syncFareLogByTripTs(destinations[idx],fare);
+ saveDests();renderDests();
  if(db&&isRankingOptedIn()){
   db.ref('team_dests/'+myId).orderByChild('ts').equalTo(ts).once('value',snap=>{
    snap.forEach(child=>child.ref.update({fare}));
@@ -8883,8 +8947,9 @@ async function editTripEtc(ts){
  }
  if(etcPaymentMethod)destinations[idx].etcPaymentMethod=etcPaymentMethod;
  else delete destinations[idx].etcPaymentMethod;
- saveDests();renderDests();
+ // 運賃記録を先に直す。先にカードを描くと、高速代を消した・決済方法を空にした時に、運賃記録に残っている前の値が、カードへ書き写されて（backfillDestFromFareLog）戻ってしまう
  syncFareLogEtcByTripTs(destinations[idx],etc,etcPaymentMethod);
+ saveDests();renderDests();
  if(db&&isRankingOptedIn()){
   db.ref('team_dests/'+myId).orderByChild('ts').equalTo(ts).once('value',snap=>{
    snap.forEach(child=>child.ref.update({etc:etc||null,etcPaymentMethod:etcPaymentMethod||null}));
@@ -9018,10 +9083,11 @@ function deleteTripFare(ts){
   wasSplit=!!(destinations[idx].splitPayments&&destinations[idx].splitPayments.length);
   delete destinations[idx].fare;
   delete destinations[idx].splitPayments;
-  saveDests();renderDests();
  }
+ // 運賃記録を先に消す。先にカードを描くと、運賃記録に残っている運賃が、カードへ書き写されて（backfillDestFromFareLog）、消したのに戻ってしまう
  if(wasSplit){deleteAllFareLogByTripTs(ts);toast('🗑 運賃記録を削除しました');}
  else syncFareLogByTripTs(ts,null);
+ if(idx>=0){saveDests();renderDests();}
  if(db&&isRankingOptedIn()){
   db.ref('team_dests/'+myId).orderByChild('ts').equalTo(ts).once('value',snap=>{
    snap.forEach(child=>child.ref.update({fare:0,splitPayments:null}));
@@ -11534,29 +11600,87 @@ function buildExtraEntriesForDests(){
   settlementExtrasArchive.forEach(r=>pushSet(r.fuelEntries,r.highwayEntries,r.jibaraHighwayEntries));
   return out;
 }
-// 高速代（ETC）を送り先の記録にも保持するようにする以前に記録されたトリップは、
-// destinations側にetcが保存されておらず「＋ 高速代を追加」の表示になってしまう。
-// 実際の金額はtaxi_fare_log側（tripTsで紐付け）に残っているため、一度だけそこから
-// 引き当てて補完する
-function backfillDestEtcFromFareLog(){
+// 運賃記録（taxi_fare_log）に入っているものを、同じ回（tripTsで紐付く）の送り先カードに、足りない分だけ書き写す（運賃記録そのものは、変えない）。
+// ・高速代（ETC）: 高速代を送り先の記録にも保持するようにする以前に記録されたトリップは、
+//   destinations側にetcが保存されておらず「＋ 高速代を追加」の表示になってしまう。
+//   実際の金額はtaxi_fare_log側に残っているため、そこから引き当てて補完する
+// ・運賃・決済方法: 運賃は、運賃入力の時点で必ず運賃記録に入る（合計・精算・ランキングの売上は、ここから出す）が、カードへの書き込みは、
+//   カードがまだ無い間（住所の取得が遅れた時など）は行われないことがあった。合計は合っているのに、カードにだけ運賃・決済方法が
+//   出ない記録を、ここで直す。カードに運賃がある時は、カードを優先して、触らない。運賃を消した・0円にした時は、運賃記録も
+//   同時に消す・0円にするので、書き戻されない（editTripFare・deleteTripFareは、運賃記録を先に直してから、カードを描く）
+// 戻り値: changed=カードを変えた／fare=そのうち、運賃・決済方法を足した（共有のデータベースのカードにも反映する）
+function backfillDestFromFareLog(){
   const fareLog=JSON.parse(localStorage.getItem('taxi_fare_log')||'[]');
-  if(!fareLog.length)return false;
-  const etcByTripTs=new Map();
-  fareLog.forEach(e=>{if(e.tripTs&&e.etc)etcByTripTs.set(e.tripTs,e.etc);});
-  let changed=false;
+  if(!fareLog.length)return {changed:false,fare:false};
+  const byTripTs=new Map();
+  fareLog.forEach(e=>{
+    if(!e||!e.tripTs)return;
+    const a=byTripTs.get(e.tripTs);
+    if(a)a.push(e);else byTripTs.set(e.tripTs,[e]);
+  });
+  let changed=false,fareChanged=false;
   destinations.forEach(d=>{
-    if(d.type==='trip'&&!d.etc&&etcByTripTs.has(d.ts)){
-      d.etc=etcByTripTs.get(d.ts);
-      changed=true;
+    if(!d||d.type!=='trip')return;
+    const es=byTripTs.get(d.ts);
+    if(!es)return;
+    if(!d.fare&&!d.test){
+      const paid=es.filter(e=>(e.fare||0)>0);
+      if(paid.length===1){
+        d.fare=paid[0].fare;
+        if(paid[0].paymentMethod)d.paymentMethod=paid[0].paymentMethod;
+        changed=true;fareChanged=true;
+      }else if(paid.length===2&&paid[0].paymentMethod&&paid[1].paymentMethod){
+        // 分割払い: 運賃入力の「分割払い」は、同じ回を、内訳ごとに2件、運賃記録に残す（confirmFareModal）
+        d.fare=paid[0].fare+paid[1].fare;
+        d.paymentMethod=null;
+        d.splitPayments=paid.map(e=>({method:e.paymentMethod,amount:e.fare,welfareSheets:e.paymentMethod==='welfare'?(e.welfareSheets||0):0}));
+        changed=true;fareChanged=true;
+      }
+    }
+    const etcEntry=es.find(e=>e.etc);
+    if(etcEntry){
+      if(!d.etc){d.etc=etcEntry.etc;changed=true;}
+      // ETCが運賃と別の支払い方法だった回の、その支払い方法（同じ高速代の時だけ）
+      if(d.etc===etcEntry.etc&&etcEntry.etcPaymentMethod&&!d.etcPaymentMethod){d.etcPaymentMethod=etcEntry.etcPaymentMethod;changed=true;}
     }
   });
-  return changed;
+  return {changed,fare:fareChanged};
+}
+// 共有のデータベースの自分のカードに運賃が無いのに、この端末のカードには運賃がある時（カードへの書き込みが間に合わなかった・通信できなかった・
+// 運賃記録からカードへ書き写した、など）に、運賃・決済方法・高速代を書き足す。仲間の画面・歴代送り先ランキングは、共有のデータベースの
+// カードの運賃を使う。1つの記録につき、起動してから1回だけ試す
+const remoteFareFixTried=new Set();
+function fixOwnRemoteFare(){
+  try{
+    if(!db||testMode||!isRankingOptedIn())return;
+    const own=teamDests[myId];
+    if(!own)return;
+    const noFare=new Map(); // ts → [キー]（共有のデータベースのカードで、運賃が無いもの）
+    Object.entries(own).forEach(([key,e])=>{
+      if(!e||e.type!=='trip'||!e.ts||e.fare>0)return;
+      const a=noFare.get(e.ts);
+      if(a)a.push(key);else noFare.set(e.ts,[key]);
+    });
+    if(!noFare.size)return;
+    destinations.forEach(d=>{
+      if(!d||d.type!=='trip'||d.test||!d.ts||!(d.fare>0)||remoteFareFixTried.has(d.ts))return;
+      const keys=noFare.get(d.ts);
+      if(!keys)return;
+      remoteFareFixTried.add(d.ts);
+      keys.forEach(key=>{
+        db.ref('team_dests/'+myId+'/'+key).update({fare:d.fare,paymentMethod:d.paymentMethod||null,etc:d.etc||null,splitPayments:d.splitPayments||null,etcPaymentMethod:d.etcPaymentMethod||null})
+          .catch(err=>console.error('team_dests fare fix failed',err));
+      });
+    });
+  }catch(e){console.error('fixOwnRemoteFare failed',e);}
 }
 function renderDests(){
   const el=document.getElementById('dest-list');
   const pastEl=document.getElementById('dest-list-past');
   const pastSec=document.getElementById('dest-list-past-sec');
-  if(backfillDestEtcFromFareLog())saveDests();
+  const backfilled=backfillDestFromFareLog();
+  if(backfilled.changed)saveDests();
+  if(backfilled.fare)fixOwnRemoteFare();
   // 不要エントリをフィルタ（旧フォーマットの自動エントリは除外）
   const visible=destinations.filter(d=>{
     if(d.type==='trip'||d.type==='cp')return true;
