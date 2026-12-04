@@ -44,7 +44,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- v20261202-3 -->
+<!-- v20261202-4 -->
 <title>イチバン羽田チームアプリ</title>
 <link rel="apple-touch-icon" href="https://odioai001-eng.github.io/ichiban-haneda/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1665,7 +1665,7 @@ const FIREBASE_CONFIG = {
 };
 // 修正をpushしても、アプリを起動しっぱなしだと古いプログラムのまま動き続けてしまうため、
 // サーバー側のこの値が変わったら「更新があります」バナーで気づけるようにする
-const APP_BUILD='20261202-3';
+const APP_BUILD='20261202-4';
 // 各自のスマホが計算して送る「本日・今月の売上」（team_sales）の計算方法の版。計算方法を直したときだけ上げる。
 // 1 = 月末に始めた夜勤の売上が今月に混ざる／本日に前の営業日の売上が出る不具合が残っていた版（calcVerを送らない）
 // 2 = それらを直した版。仲間の画面は、各自のスマホが送った値をそのまま表示するため、更新していないスマホの値は、
@@ -2917,6 +2917,23 @@ function clearPoolWaitState(){
 // 一時的なGPSのずれで誤って片付けないよう、離れている位置を続けて受け取った場合だけにする
 const STALE_POOL_WAIT_FAR_M=300;   // プール本体の半径に、この距離を足した外側
 const STALE_POOL_WAIT_FIXES=8;     // 離れている位置を、この回数続けて受け取った場合に片付ける
+// アプリを開き直した時（再読み込み・青い「アプリの更新」ボタンを含む）に、復元した号の選択の古さの印（poolSelStamp）を決める。
+// 印は、アプリを開き直すと消えるため、保存してある「号を選んだ時刻」（taxi_last_spot_select_ts）が、自分の最後の降車（送り先の記録。手動で
+// 記録したもの・テストは除く）より後なら、「まだ降車が済んでいない、いまの待機の選択」とみなして、印を「いま」（tripCompletedSeq）にする。
+// そうでなければ -1（古さが分からない）。以前は、いつも -1 にしていたため、待機の途中でアプリの更新ボタンを押すと、いまの待機の号の選択・
+// 待機タイマーまで「古い状態」とみなされ、プールから離れた時（実車ボタンを押す前に走り出した時を含む）に、healStalePoolWaitに片付けられていた。
+// そのため、送り先カードの乗り場が空になり、待機の起点も作り直されて、実際は何十分も待ったのに、数分と出ていた
+function poolSelStampForRestore(){
+  let selTs=0;
+  try{selTs=parseInt(localStorage.getItem('taxi_last_spot_select_ts')||'0',10)||0;}catch(e){}
+  const now=Date.now();
+  if(!selTs||selTs>now||now-selTs>=16*3600*1000)return -1;
+  let lastTripTs=0;
+  for(const d of destinations){
+    if(d&&d.type==='trip'&&!d.manual&&!d.test&&typeof d.ts==='number'&&d.ts<=now&&d.ts>lastTripTs)lastTripTs=d.ts;
+  }
+  return selTs>lastTripTs?tripCompletedSeq:-1;
+}
 function healStalePoolWait(){
   const sel=currentSpotSelection;
   if(testMode||!sel||!/^[1-4]号$/.test(sel)||currentStatus==='jitsusha'||isInBoardArea()){stalePoolWaitFarFixes=0;return;}
@@ -4926,7 +4943,7 @@ function restoreAppState(){
     const mt=document.getElementById('map-wait-timer');if(mt)mt.textContent=t;
   }
   // その他の状態を復元
-  if(st.currentSpotSelection){currentSpotSelection=st.currentSpotSelection;poolSelStamp=-1;}
+  if(st.currentSpotSelection){currentSpotSelection=st.currentSpotSelection;poolSelStamp=poolSelStampForRestore();}
   if(st.boardInfo)boardInfo=st.boardInfo;
   if(st.manualWaitStartTime)manualWaitStartTime=st.manualWaitStartTime;
   if(st.manualWaitAddr)manualWaitAddr=st.manualWaitAddr;
@@ -4971,7 +4988,11 @@ function restoreAppState(){
         // 表示テキストは「…国際線乗り場」のままでもcurrentSpotSelectionだけがnullに
         // 戻ってしまい、号チップの選択表示や次の実車記録の乗り場情報がずれていた）
         const mSpot=d.waitSpot.match(/([1-4]号|国際線)/);
-        if(mSpot){currentSpotSelection=mSpot[1];poolSelStamp=-1;renderSpotRow();}
+        if(mSpot){
+          // 保存した状態から、すでに同じ選択を戻している時は、古さの印はそのまま（上で決めたもの）にする。違う選択・選択がまだ無い時だけ、Firebaseの内容に合わせる
+          if(currentSpotSelection!==mSpot[1]){currentSpotSelection=mSpot[1];poolSelStamp=poolSelStampForRestore();}
+          renderSpotRow();
+        }
       }
     });
   }
@@ -5116,6 +5137,10 @@ function setStatus(s){
       waitStartTsUsed=spotArriveTs;
     } else {
       waitStartTsUsed=legacyWaitStartTs();
+      // 号を選ばずに実車ボタンを押した場合も、GPSでプールに着いた時刻（プールの中にいる間は残っている）を、待機開始の候補に入れる
+      // （画面の待機タイマー・⏱待機開始の時刻の方が早ければ、そちら）。以前は、号を選ばないと、プールに着いた時刻を使わなかったため、
+      // タイマーを途中でリセット・やり直した時や、タイマーが動いていない時に、待機が実際より短く（または記録なしに）なっていた
+      if(poolArriveTs&&(!waitStartTsUsed||poolArriveTs<waitStartTsUsed))waitStartTsUsed=poolArriveTs;
     }
     // 列（1号→2号→3号→4号）が進むたびに、その号自体のGPS到着時刻(cpArriveTs)は
     // 新しくなってしまう。羽田プール本体(haneda)への到着時刻が何らかの理由で
