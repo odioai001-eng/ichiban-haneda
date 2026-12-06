@@ -44,7 +44,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- v20261202-3 -->
+<!-- v20261206-1 -->
 <title>イチバン羽田チームアプリ</title>
 <link rel="apple-touch-icon" href="https://odioai001-eng.github.io/ichiban-haneda/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1665,7 +1665,7 @@ const FIREBASE_CONFIG = {
 };
 // 修正をpushしても、アプリを起動しっぱなしだと古いプログラムのまま動き続けてしまうため、
 // サーバー側のこの値が変わったら「更新があります」バナーで気づけるようにする
-const APP_BUILD='20261202-3';
+const APP_BUILD='20261206-1';
 // 各自のスマホが計算して送る「本日・今月の売上」（team_sales）の計算方法の版。計算方法を直したときだけ上げる。
 // 1 = 月末に始めた夜勤の売上が今月に混ざる／本日に前の営業日の売上が出る不具合が残っていた版（calcVerを送らない）
 // 2 = それらを直した版。仲間の画面は、各自のスマホが送った値をそのまま表示するため、更新していないスマホの値は、
@@ -4702,6 +4702,9 @@ let boardInfo=null;          // 実車時の乗車情報
 //    乗り場へ入り直した場合（誤って出たとみなされていた場合）は、候補を取り消す。
 //    乗り場のエリアに入った記録が無く、プール本体の退場だけが確認できた場合は、
 //    その退場時刻を使う
+//    1〜4号乗り場は、プール本体の円より外側まで広がっていることがある。乗り場の中にいる
+//    まま、先にプール本体の円を出た時は、そこでは確定させず、乗り場を出た時刻で確定する
+//    （乗り場を出た時に、すでにプール本体の円の外にいれば、その時刻を、その場で確定する）
 //  ・国際線は、第3プール自体が乗り場のため、第3プールの退場が確定した時刻を使う
 // boardDep: {startTs:待機の起点, spotTs:乗り場を出た時刻の候補, endTs:確定した出発時刻}
 // リロードしても失われないよう、localStorageにも保存する
@@ -5224,7 +5227,7 @@ function setStatus(s){
     // になる（早めに押す人がいるため、分かる時は、乗り場のエリアを出た時刻を使う。waitEndTsUsed も、その時刻を使う）。実車ボタンを押した時に、
     // すでにプールの外にいれば、いますぐ、ほかの乗り場を締めて、計測を終える（プールの中なら、GPSでプールの出発を確認した時に、ほかの乗り場を
     // 締める）。列移動の履歴の保存（上）と違い、列移動を入力していない人も対象
-    laneMeasureOnBoard(boardSpot,waitEndTsUsed);
+    laneMeasureOnBoard(boardSpot,waitEndTsUsed,departurePending);
     if(hCpAll&&!staysInPool)laneMeasureLeave();
     if(db&&!testMode)db.ref('drivers/'+myId).update({waitSince:null,waitSpot:null}).catch(err=>console.error('drivers waitSince/waitSpot clear failed',err));
     renderSpotRow();
@@ -7530,6 +7533,11 @@ function isBoardRelatedCp(cp){
   if(spotLabelFromCheckpointName(cp.name))return true;
   return !!(cp.name&&cp.name.includes('国際線')&&cp.name.includes('第4'));
 }
+// 今、国内線の乗り場（1〜4号乗り場）のエリアの中にいるか。1〜4号乗り場は、プール本体の円より外側まで広がっていることがあり、乗り場の中にいる
+// まま、先にプール本体の円を出ることがある（handleBoardAreaDeparture参照）
+function isInDomesticStandArea(){
+  return checkpoints.some(c=>cpInside[c.id]&&!(c.spots&&c.spots.length>0)&&/^[1-4]号$/.test(spotLabelFromCheckpointName(c.name)||''));
+}
 // 今、プール・乗り場のエリア内にいるか（＝出発がまだ確定していないか）
 function isInBoardArea(){
   return checkpoints.some(c=>cpInside[c.id]&&isBoardRelatedCp(c));
@@ -7608,9 +7616,21 @@ function handleBoardAreaDeparture(cp){
   if(!boardDep)boardDep={};
   if(startTs&&(!boardDep.startTs||startTs<boardDep.startTs))boardDep.startTs=startTs;
   if(label&&label!=='国際線'){
-    // 国内線の乗り場（1〜4号）を出た：出発の「候補」として控えるだけにして、羽田プール
-    // 本体の退場が確定した時に確定させる（乗り場へ入り直した場合は、onArrivalで取り消す）
+    // 国内線の乗り場（1〜4号）を出た：出発の「候補」として控える（乗り場へ入り直した場合は、onArrivalで取り消す）
     boardDep.spotTs=departTs;
+    // すでにプール本体の円の外にいる（乗り場の中にいるまま、先にプール本体の円を出ていた）時は、確かめを待つプール本体の退場が、もう来ない。
+    // ここ（乗り場を出た時刻）が待機の終わりなので、ここで出発を確定する。プール本体の円の中にいる間は、これまでどおり、プール本体の
+    // 退場が確定した時に、その候補の時刻で確定させる
+    const poolCp=checkpoints.find(c=>c.spots&&c.spots.length>0);
+    if(poolCp&&!cpInside[poolCp.id]&&!isInDomesticStandArea()){
+      boardDep.endTs=departTs;
+      boardDep.spotTs=null;
+      resolvePendingWait(departTs,false);
+    }
+  }else if(isPool&&isInDomesticStandArea()){
+    // 乗り場の中にいるまま、先にプール本体の円を出た：1〜4号乗り場は、プール本体の円より外側まで広がっていることがある。待機の終わりは、乗り場の
+    // エリアを出た時なので、ここ（プール本体の退場）では確定させない。乗り場を出た時（上）に確定する。以前は、ここで確定して、そのあとの乗り場を
+    // 出た時刻を使わなかったため、チャットの出発通知・カード・統計の待機時間が、乗り場の中にいた分（最大20分ほど）だけ短くなっていた
   }else{
     // 羽田プール本体、または国際線第3プール（乗り場そのもの）の退場：出発を確定する。
     // 国内線は、乗り場を出た時刻の候補があればその時刻を使う
@@ -7720,6 +7740,11 @@ function onDeparture(cp){
       const dep=boardDep&&boardDep.endTs>0?boardDep.endTs:null; // アプリが確定した出発の時刻（乗り場のエリアを出た時刻。その記録が無ければ、プールを出た時刻）
       laneMeasureLeave(dep,!!(laneSpotCand&&dep===laneSpotCand));
     }catch(e){console.error('待機列の計測の片付けに失敗しました',e);}
+  }
+  // 待機列の計測（📏）: 乗り場の中にいるまま、先にプール本体の円を出ていた時は、プール本体の退場の時に、自分の乗り場の終点が決まらず（まだ乗り場の中）、
+  // ここで待っている。乗り場を出た時刻に出発を確定した時（handleBoardAreaDeparture）は、その時刻を、自分の乗り場の終点にする
+  if(spotLabelFromCheckpointName(cp.name)&&isDomesticCp(cp)&&laneMeasure&&laneMeasure.closedTs&&boardDep&&boardDep.endTs>0){
+    try{laneMeasureLeave(boardDep.endTs,true);}catch(e){console.error('待機列の計測の片付けに失敗しました',e);}
   }
   // 「何号乗り場に入りましたか」のポップアップ（showPoolLaneModal）は、poolModalHandled
   // がtrueの間は再表示されない。これまではsetStatus('jitsusha')側で「実車にした
@@ -12725,11 +12750,15 @@ function laneMeasureOnMoveRemoved(key,m){
 }
 // 実車にした時（プールの中のまま実車にした場合を含む）。実車にしたことと、どの乗り場から乗せたか（乗り場を選んでいなければ null）、
 // その時刻（アプリが待機時間の終点として使う時刻。乗り場のエリアを出た時刻が分かっていれば、その時刻）を控える。乗り場のエリアを出た
-// 時刻が分からない時の、自分の乗り場の終点になる。すでにプールを出ていて、ほかの乗り場を締めてあれば、ここで計測を終える
-function laneMeasureOnBoard(spot,ts){
+// 時刻が分からない時の、自分の乗り場の終点になる。すでにプールを出ていて、ほかの乗り場を締めてあれば、ここで計測を終える。
+// pending が true の時は、まだ乗り場のエリアの中にいて、出発（乗り場のエリアを出た時刻）の確定を待っている。ts は、実車ボタンを押した時刻の暫定値で、
+// 乗り場を出た時刻が確定するまで、終点には使わない（乗り場の中にいるまま、先にプールの円を出ていた時に、実車ボタンを押した時刻で終わらないように）。
+// 乗り場を出た時刻が確定しないまま降車まで進んだ時は、その暫定値を、終点にする（laneMeasureOnUnboard）
+function laneMeasureOnBoard(spot,ts,pending){
   const lm=laneMeasure;
   if(!lm)return;
   lm.boarded={spot:spot||null,ts:ts||Date.now()};
+  if(pending)lm.boarded.pending=true;
   laneMeasureSave();
   laneMeasureTryFinish();
 }
@@ -12748,6 +12777,8 @@ function laneMeasureOnUnboard(){
   const lm=laneMeasure;
   if(!lm||!lm.boarded)return;
   if(!isInBoardArea()||Date.now()-lm.boarded.ts>=LANE_MEASURE_RIDE_MS){
+    // 乗り場を出た時刻が確定しないまま降車まで進んだ時は、実車ボタンを押した時刻（暫定値）を、自分の乗り場の終点にする
+    if(lm.boarded.pending)delete lm.boarded.pending;
     // アプリが控えている出発の時刻（乗り場のエリアを出た時刻）があれば、自分の乗り場の終点にする（出発の確定が間に合っていない時は、その候補）
     const dep=boardDep?(boardDep.endTs||boardDep.spotTs||0):0;
     laneMeasureLeave(dep>lm.startTs?dep:null,false);
@@ -12762,6 +12793,9 @@ function laneMeasureLeave(depTs,viaStand){
   const lm=laneMeasure;
   if(!lm)return;
   if(!lm.closedTs){lm.closedTs=Date.now();lm.ownSpot=LANE_MEASURE_SPOTS.includes(currentSpotSelection)?currentSpotSelection:null;} // 自分の乗り場は、1〜4号のどれか（国際線を選んでいる時は、無し）
+  // アプリが確定した出発の時刻が渡された時は、実車ボタンを押した時刻の「出発の確定待ち」の印（laneMeasureOnBoard参照）を外す。その時刻を使えない時（計測を始める前の時刻）は、
+  // 押した時刻が終点になる。出発の確定が、まだ来ていない時（depTs が無い）は、印を残して、待つ
+  if(depTs&&lm.boarded&&lm.boarded.pending)delete lm.boarded.pending;
   if(depTs>lm.startTs&&(viaStand||lm.boarded))lm.areaEndTs=depTs; // 計測を始める前の時刻は、使わない
   laneMeasureSave();
   laneMeasureTryFinish();
@@ -12772,8 +12806,8 @@ function laneMeasureTryFinish(){
   const lm=laneMeasure;
   if(!lm||!lm.closedTs)return;
   const own=(lm.boarded&&lm.boarded.spot)||lm.ownSpot||null;
-  const end=lm.areaEndTs>0?lm.areaEndTs:((lm.boarded&&lm.boarded.ts)||0);
-  if(own&&!end)return; // 自分の乗り場の終点が、まだ分からない（実車ボタンを押すまで待つ）
+  const end=lm.areaEndTs>0?lm.areaEndTs:((lm.boarded&&!lm.boarded.pending&&lm.boarded.ts)||0);
+  if(own&&!end)return; // 自分の乗り場の終点が、まだ分からない（実車ボタンを押すまで、または、乗り場を出た時刻が確定するまで待つ）
   laneMeasureFinalize(own,end||lm.closedTs);
 }
 function laneMeasureExpireIfOld(){
