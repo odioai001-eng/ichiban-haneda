@@ -44,7 +44,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- v20261206-1 -->
+<!-- v20261207-1 -->
 <title>イチバン羽田チームアプリ</title>
 <link rel="apple-touch-icon" href="https://odioai001-eng.github.io/ichiban-haneda/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1665,7 +1665,7 @@ const FIREBASE_CONFIG = {
 };
 // 修正をpushしても、アプリを起動しっぱなしだと古いプログラムのまま動き続けてしまうため、
 // サーバー側のこの値が変わったら「更新があります」バナーで気づけるようにする
-const APP_BUILD='20261206-1';
+const APP_BUILD='20261207-1';
 // 各自のスマホが計算して送る「本日・今月の売上」（team_sales）の計算方法の版。計算方法を直したときだけ上げる。
 // 1 = 月末に始めた夜勤の売上が今月に混ざる／本日に前の営業日の売上が出る不具合が残っていた版（calcVerを送らない）
 // 2 = それらを直した版。仲間の画面は、各自のスマホが送った値をそのまま表示するため、更新していないスマホの値は、
@@ -3449,6 +3449,7 @@ function runBackgroundDiagnosis(){
   if(needBat)html+='<button class="btn btn-p" onclick="requestBatteryOptimizationExemption()" style="width:100%;margin-top:8px">🔋 電池の最適化を除外する</button>';
   html+='<div style="color:var(--muted);margin-top:10px">機種によっては、スマホ本体の「電池」「バッテリー」の設定で、このアプリを「制限なし」にする、「スリープ状態のアプリ」「バックグラウンド使用の制限」の対象から外す、といった設定も必要です。設定を変えて戻ってくると、この表示は自動で更新されます。</div>';
   html+='<div style="margin-top:12px"><b>📜 直近の出発の確定の記録</b><div style="color:var(--muted);margin:2px 0 4px">「○号乗り場を出発しました」が実際の動きと合わなかった時は、この表示を画面に撮って管理者へ送ってください。</div>'+departureLogHtml()+'</div>';
+  html+='<div style="margin-top:12px"><b>🔘 直近の実車ボタンの判定の記録</b><div style="color:var(--muted);margin:2px 0 4px">実車ボタンを押した時に、チャットの「出発しました」を、いま出すか・出発が確定するまで待つか・出さないかの判定です。出発していないのに「出発しました」と出た時は、この表示も画面に撮って管理者へ送ってください。</div>'+pressLogHtml()+'</div>';
   out.innerHTML=html;
 }
 // 出勤した時（アプリを開き直して乗務状態を復元した時を含む）に、背景で止まる設定になっていたら
@@ -5144,9 +5145,10 @@ function setStatus(s){
     //     確定するまで待機時間を確定させない。ここでは押した時刻までを暫定値として
     //     記録しておき、出発が確定した時（handleBoardAreaDeparture）に、送り先の記録・
     //     乗り場別の統計・待機履歴・チャット通知を、確定した待機時間にそろえる
-    //  ③ どちらでもない（GPSで出発を確認できていない）場合は、従来どおり押した時刻まで
+    //  ③ どちらでもない（GPSで出発を確認できていない）場合は、従来どおり押した時刻まで（チャットの出発の通知は出さない。下参照）
     let waitEndTs=null;
     let departurePending=false;
+    let staleDep=false;
     if(boardDep){
       const depTs=boardDep.endTs||((!isInBoardArea()&&boardDep.spotTs)||null);
       if(depTs&&Date.now()-depTs<BOARD_DEP_MAX_AGE_MS){
@@ -5157,9 +5159,13 @@ function setStatus(s){
         if(boardDep.startTs&&(!waitStartTsUsed||boardDep.startTs<waitStartTsUsed))waitStartTsUsed=boardDep.startTs;
       }
     }
-    if(!waitEndTs&&waitStartTsUsed&&isInBoardArea())departurePending=true;
-    // 出発時刻が起点より後の場合だけ採用する（起点より前なら記録の食い違いのため、押した時刻にする）
-    const waitEndTsUsed=(waitEndTs&&waitEndTs>(waitStartTsUsed||0))?waitEndTs:Date.now();
+    // 待機の起点より前の出発の記録は、この待機の出発ではない（前の待機の出発の記録が残っていた等の食い違い）。使わず、②・③と同じに扱う
+    if(waitEndTs&&waitEndTs<=(waitStartTsUsed||0)){waitEndTs=null;staleDep=true;}
+    // 乗り場・プールの中にいて、出発がまだ確定していない時は、出発が確定するまで待つ。待機の起点が分からない時も同じ（起点が無くても、押した時刻で、
+    // チャットの出発の通知が出ないようにするため）
+    if(!waitEndTs&&isInBoardArea())departurePending=true;
+    // 出発が確定している時はその時刻、そうでなければ押した時刻
+    const waitEndTsUsed=waitEndTs||Date.now();
     const waitMins=waitStartTsUsed?Math.round((waitEndTsUsed-waitStartTsUsed)/60000):null;
     // 実車ボタンの押し忘れ検知（GPS自動判定）で実車になったかどうかを記録しておく。
     // 短時間で空車に戻された場合、GPS誤作動を疑って乗り場別送先リストの集計対象
@@ -5189,19 +5195,32 @@ function setStatus(s){
     // 羽田空港の乗り場から出発する場合、仲間に自動でチャット通知する。
     // 出発の確定待ち（まだ乗り場エリア内）の場合は、押した瞬間はまだ実際の出発時刻ではない
     // ため、ここでは送らず、出発が確定した時刻まで待ってから送る（resolvePendingWait）
+    // チャットの出発の通知は、乗り場・プールからの出発を、GPSで確認できた時だけ出す:
+    //  ・出発が確定済み（出発の後に遅れて押した）: その出発の時刻で、いま出す
+    //  ・乗り場・プールの中にいる（出発前に早めに押した）: 出発が確定した時に、出発の時刻で出す（resolvePendingWait）
+    //  ・どちらでもない（乗り場・プールにいた記録も、出発の記録も無い＝出発をGPSで確認できていない）: 出さない。出発していない人が実車ボタンを
+    //    押した時刻で、「出発しました」と出るのを避けるため（待機時間・送り先カード・待機履歴・乗り場別の統計は、これまでどおり押した時刻まで）
+    const depConfirmed=!!waitEndTs;
     let chatPending=false;
+    let chatDecision='なし（出勤中でない・乗り場を選んでいない）';
     if(boardSpot&&db&&isDuty&&!testMode){
       if(departurePending){
         chatPending=true;
-      }else{
+        chatDecision='出発が確定するまで待つ';
+      }else if(depConfirmed){
+        chatDecision='いま出す（出発は確認済み）';
         const name=localStorage.getItem('taxi_name')||'自分';
         const wm=(waitMins&&waitMins>0)?waitMins:0;
         const wh=Math.floor(wm/60),wmm=wm%60;
         const waitStr=wh>0?`${wh}時間${wmm}分`:`${wmm}分`;
         const spotPhrase=boardSpot==='国際線'?'羽田空港国際線乗り場':`${boardSpot}乗り場`;
         sendAutoDepartureChat(`🚕【自動】${name}さんが${spotPhrase}を出発しました。（待機時間${waitStr}）`,waitEndTsUsed);
+      }else{
+        chatDecision='出さない（出発をGPSで確認できていない）';
       }
     }
+    // 実車ボタンを押した時の判定を、診断用に控える（設定タブの「バックグラウンドのGPS診断」に出る）。失敗しても、実車の処理は止めない
+    recordPressLog(boardSpot,waitEndTs,waitStartTsUsed,departurePending,chatDecision,staleDep);
     // 国際線乗り場からの出発（実車ボタン・押し忘れ検知のいずれも）は、本人にも通知する
     if(boardSpot==='国際線'){
       sendNotif('✈️ 国際線乗り場を出発しました。','','intl-board-depart');
@@ -5248,7 +5267,7 @@ function setStatus(s){
     pendingWaitFinalize=departurePending
       ?{startTs:waitStartTsUsed,boardSpot,chat:chatPending,statRef,histTs}
       :null;
-    if(waitEndTs)clearBoardDep();
+    if(waitEndTs||staleDep)clearBoardDep();
     resetWait();
     saveAppState(); // 号選択の維持/リセット状態を、リロードをまたいでも正しく復元できるよう保存し直す
   }
@@ -7503,6 +7522,58 @@ function departureLogHtml(){
       '確定 '+(e.via==='fix'?'位置更新時':'タイマー')
     ];
     return '<div style="padding:5px 0;border-bottom:1px solid var(--border)"><b>'+esc(t(e.at)+' '+(e.cp||''))+'</b><div style="color:var(--muted)">'+esc(parts.join(' ／ '))+'</div></div>';
+  }).join('');
+}
+
+// ===== 実車ボタンを押した時の判定の記録（診断用） =====
+// 「出発していないのに、実車ボタンを押したら、チャットに「出発しました」と出た」時に、その時の状況（乗り場・プールのどこにいると判定していたか・
+// 出発の記録があったか・チャットをどうしたか）を、後から確認し、原因を特定するための記録。設定タブの「バックグラウンドのGPS診断」に、直近の分を
+// 表示する。記録に失敗しても、実車の処理は止めない
+const PRESS_LOG_KEY='taxi_press_log';
+const PRESS_LOG_MAX=10;
+function recordPressLog(spot,depTs,startTs,pending,decision,stale){
+  try{
+    const now=Date.now();
+    const e={
+      at:now,spot:spot||null,
+      inside:checkpoints.filter(c=>cpInside[c.id]&&isBoardRelatedCp(c)).map(c=>c.name),
+      dep:depTs||null,
+      cand:(boardDep&&boardDep.spotTs)||null,
+      start:startTs||null,
+      pending:!!pending,
+      stale:!!stale,
+      acc:typeof myAccuracy==='number'?Math.round(myAccuracy):null,
+      fixAgeMs:lastAcceptedFix?Math.round(now-lastAcceptedFix.ts):null,
+      decision:decision||''
+    };
+    const arr=loadPressLog();
+    arr.push(e);
+    while(arr.length>PRESS_LOG_MAX)arr.shift();
+    localStorage.setItem(PRESS_LOG_KEY,JSON.stringify(arr));
+  }catch(err){console.error('実車ボタンの判定の記録に失敗しました',err);}
+}
+function loadPressLog(){
+  try{
+    const a=JSON.parse(localStorage.getItem(PRESS_LOG_KEY)||'[]');
+    return Array.isArray(a)?a:[];
+  }catch(e){return [];}
+}
+// 診断カードに表示する、直近の実車ボタンの判定の記録（新しい順に最大5件）
+function pressLogHtml(){
+  const arr=loadPressLog().slice(-5).reverse();
+  if(!arr.length)return '<div style="color:var(--muted)">まだ記録がありません（実車ボタンを押すと、その時の判定が残ります）</div>';
+  const t=ms=>ms?new Date(ms).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit',second:'2-digit'}):'−';
+  return arr.map(e=>{
+    const parts=[
+      '乗り場の選択 '+(e.spot||'なし'),
+      'いると判定していた所 '+((e.inside&&e.inside.length)?e.inside.join('・'):'なし'),
+      '出発の記録 '+(e.dep?t(e.dep):(e.cand?'候補 '+t(e.cand):(e.stale?'なし（待機の起点より前の記録は使わなかった）':'なし'))),
+      '待機の起点 '+t(e.start),
+      '精度 '+(e.acc===null||e.acc===undefined?'−':e.acc+'m'),
+      '位置の古さ '+(e.fixAgeMs===null||e.fixAgeMs===undefined?'−':(e.fixAgeMs<60000?Math.round(e.fixAgeMs/1000)+'秒':Math.round(e.fixAgeMs/60000)+'分')),
+      'チャット: '+(e.decision||'−')
+    ];
+    return '<div style="padding:5px 0;border-bottom:1px solid var(--border)"><b>'+esc(t(e.at))+'</b><div style="color:var(--muted)">'+esc(parts.join(' ／ '))+'</div></div>';
   }).join('');
 }
 
