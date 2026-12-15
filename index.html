@@ -44,7 +44,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- v20261215-1 -->
+<!-- v20261215-2 -->
 <title>イチバン羽田チームアプリ</title>
 <link rel="apple-touch-icon" href="https://odioai001-eng.github.io/ichiban-haneda/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -816,17 +816,17 @@ textarea.fb-config{height:120px;font-size:12px;font-family:monospace}
   </div>
   <div class="rank-sec-box">
     <div class="sec">🏆 歴代送り先ランキング（グループ）</div>
-    <div style="font-size:11px;color:var(--muted);margin-bottom:6px">※金額は消費税抜き（入力した運賃から10%を差し引き、四捨五入した額）で表示しています</div>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:6px">※金額は消費税込み（入力した運賃のままの額）で表示しています</div>
     <div class="card"><div id="rank-alltime-group"></div></div>
   </div>
   <div class="rank-sec-box">
     <div class="sec">🏆 本日の売り上げランキング（本人）</div>
-    <div style="font-size:11px;color:var(--muted);margin-bottom:6px">※金額は消費税抜き（入力した運賃から10%を差し引き、四捨五入した額）で表示しています</div>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:6px">※金額は消費税込み（入力した運賃のままの額）で表示しています</div>
     <div class="card"><div id="rank-today-personal"></div></div>
   </div>
   <div class="rank-sec-box">
     <div class="sec">🏆 歴代送り先ランキング（本人）</div>
-    <div style="font-size:11px;color:var(--muted);margin-bottom:6px">※金額は消費税抜き（入力した運賃から10%を差し引き、四捨五入した額）で表示しています</div>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:6px">※金額は消費税込み（入力した運賃のままの額）で表示しています</div>
     <div class="card"><div id="rank-alltime-personal"></div></div>
   </div>
 </div>
@@ -1665,7 +1665,7 @@ const FIREBASE_CONFIG = {
 };
 // 修正をpushしても、アプリを起動しっぱなしだと古いプログラムのまま動き続けてしまうため、
 // サーバー側のこの値が変わったら「更新があります」バナーで気づけるようにする
-const APP_BUILD='20261215-1';
+const APP_BUILD='20261215-2';
 // 各自のスマホが計算して送る「本日・今月の売上」（team_sales）の計算方法の版。計算方法を直したときだけ上げる。
 // 1 = 月末に始めた夜勤の売上が今月に混ざる／本日に前の営業日の売上が出る不具合が残っていた版（calcVerを送らない）
 // 2 = それらを直した版。仲間の画面は、各自のスマホが送った値をそのまま表示するため、更新していないスマホの値は、
@@ -6737,7 +6737,7 @@ function renderRankTodayPersonal(){
     ?trips.map((d,i)=>`<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)">
       <div style="width:22px;font-weight:800;color:${i===0?'var(--gold)':'var(--muted)'}">${i+1}</div>
       <div style="flex:1;font-size:15px;font-weight:700">${esc(d.alightAddr||'')}</div>
-      <div style="font-size:14px;font-weight:800;color:var(--green);white-space:nowrap">¥${exTax(d.fare).toLocaleString()}</div>
+      <div style="font-size:14px;font-weight:800;color:var(--green);white-space:nowrap">¥${(d.fare||0).toLocaleString()}</div>
       ${adminDelBtnHtml(`deleteTripFare(${d.ts})`)}
     </div>`).join('')
     :'<div style="text-align:center;color:var(--muted);font-size:13px;padding:14px">本日の記録がありません</div>';
@@ -6920,7 +6920,7 @@ function buildRankTripCardHtml(d,rank,driverLabel,delBtn){
       <span style="font-size:13px;font-weight:600;${isAbure?'color:var(--red)':''}">${alightDesc}</span>
     </div>
     ${waitStr?`<div style="font-size:12px;color:var(--muted);margin-top:3px">${waitStr}</div>`:''}
-    <div style="margin-top:5px;font-size:13px;font-weight:800;color:var(--green)">💰 ¥${exTax(d.fare).toLocaleString()}</div>
+    <div style="margin-top:5px;font-size:13px;font-weight:800;color:var(--green)">💰 ¥${(d.fare||0).toLocaleString()}</div>
   </div>`;
 }
 // ----- 送り先データの保存期間と、歴代送り先ランキングの保管 -----
@@ -6932,7 +6932,7 @@ const DEST_KEEP_MONTHS_BACK=5;
 function destRetentionCutoffTs(nowDate){const n=nowDate||new Date();return new Date(n.getFullYear(),n.getMonth()-DEST_KEEP_MONTHS_BACK,1).getTime();}
 // 整理する前に、次の記録を、歴代ランキングの保管（team_alltime/{driverId}/t{ts}）へ移して残す:
 //  ・各自の運賃の上位ALLTIME_KEEP_PER_DRIVER件（本人の歴代ランキング用。上位10件）
-//  ・税抜（exTax。画面に出る金額）がALLTIME_MIN_EXTAX円以上の記録は、すべて（グループの歴代ランキング用）
+//  ・税抜（exTax）がALLTIME_MIN_EXTAX円以上の記録は、すべて（グループの歴代ランキング用。画面に出す金額は、税込＝入力した運賃のまま。載せる条件だけ、税抜）
 // グループの歴代ランキングは、「保管分＋今ある分（team_dests）」を合わせた、税抜ALLTIME_MIN_EXTAX円以上の記録を、件数の上限なく、運賃の高い順に表示する。
 // 本人の歴代ランキングは、上位10件
 const ALLTIME_KEEP_PER_DRIVER=10;
@@ -6941,7 +6941,7 @@ const ALLTIME_FIELDS=['type','ts','dateStr','boardTime','boardAddr','boardSpot',
 function allTimeKeyOf(ts){return 't'+ts;}
 // 保管の対象にする記録（運賃が入った送迎。テスト出勤の記録は除く）
 function isAllTimeTrip(e){return !!e&&e.type==='trip'&&e.fare>0&&!!e.ts&&!e.test;}
-// グループの歴代送り先ランキングに載せる記録（税抜が、画面に出る金額で、ALLTIME_MIN_EXTAX円以上）
+// グループの歴代送り先ランキングに載せる記録（税抜がALLTIME_MIN_EXTAX円以上。画面に出す金額は、税込＝入力した運賃のまま）
 function isAllTimeBigTrip(e){return !!e&&e.type==='trip'&&exTax(e.fare)>=ALLTIME_MIN_EXTAX;}
 function pickAllTimeFields(e,driverId){
   const o={};
@@ -7094,10 +7094,10 @@ function renderRankAllTimeGroup(){
   if(sig===rankAllTimeGroupSig&&el.firstChild)return;
   rankAllTimeGroupSig=sig;
   el.innerHTML=bigTrips.length
-    ?`<div style="font-size:12px;color:var(--muted);margin-bottom:8px">税抜¥${ALLTIME_MIN_EXTAX.toLocaleString()}以上の送り先を、すべて表示しています（全${bigTrips.length}件）</div>`
+    ?`<div style="font-size:12px;color:var(--muted);margin-bottom:8px">税抜¥${ALLTIME_MIN_EXTAX.toLocaleString()}以上（税込では約¥${Math.round(ALLTIME_MIN_EXTAX*1.1).toLocaleString()}以上）の送り先を、すべて表示しています（全${bigTrips.length}件）</div>`
       +bigTrips.map((d,i)=>buildRankTripCardHtml(d,i+1,d.driverName||'不明',
         d._archived?adminDelBtnHtml(`adminDeleteAllTimeTrip('${d._id}','${d._dKey}')`):'')).join('')
-    :`<div style="text-align:center;color:var(--muted);font-size:13px;padding:14px">税抜¥${ALLTIME_MIN_EXTAX.toLocaleString()}以上の記録は、まだありません</div>`;
+    :`<div style="text-align:center;color:var(--muted);font-size:13px;padding:14px">税抜¥${ALLTIME_MIN_EXTAX.toLocaleString()}以上（税込では約¥${Math.round(ALLTIME_MIN_EXTAX*1.1).toLocaleString()}以上）の記録は、まだありません</div>`;
   if(teamAllTimeError&&isAdmin)el.innerHTML+='<div style="font-size:11px;color:var(--red);margin-top:6px;line-height:1.5">⚠️ 歴代ランキングの保管先（team_alltime）を読み込めませんでした（'+esc(String(teamAllTimeError))+'）。Firebaseのルールで team_alltime の読み書きを許可してください。</div>';
 }
 // 端末の入れ替え・localStorageクリア等でuidが変わると、同じ人の重複した行が
