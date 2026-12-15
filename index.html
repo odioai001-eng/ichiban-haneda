@@ -44,7 +44,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- v20261207-1 -->
+<!-- v20261215-1 -->
 <title>イチバン羽田チームアプリ</title>
 <link rel="apple-touch-icon" href="https://odioai001-eng.github.io/ichiban-haneda/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1665,7 +1665,7 @@ const FIREBASE_CONFIG = {
 };
 // 修正をpushしても、アプリを起動しっぱなしだと古いプログラムのまま動き続けてしまうため、
 // サーバー側のこの値が変わったら「更新があります」バナーで気づけるようにする
-const APP_BUILD='20261207-1';
+const APP_BUILD='20261215-1';
 // 各自のスマホが計算して送る「本日・今月の売上」（team_sales）の計算方法の版。計算方法を直したときだけ上げる。
 // 1 = 月末に始めた夜勤の売上が今月に混ざる／本日に前の営業日の売上が出る不具合が残っていた版（calcVerを送らない）
 // 2 = それらを直した版。仲間の画面は、各自のスマホが送った値をそのまま表示するため、更新していないスマホの値は、
@@ -2035,6 +2035,9 @@ loadSettings(); renderDests(); renderCPs(); renderSpotRow(); renderWaitHistory()
   setInterval(renderRankMonthGroup,60000);
   // 待機列の計測（📏）: 計測を始めて4時間たった途中の状態の削除と、画面の経過分数の更新
   setInterval(laneMeasureTick,60000);
+  // 住所が「緯度,経度」のままのカードを、自動で取り直す（tripAddrRetryTick参照）。電波が戻った時は、間隔をあけずに、すぐ取りに行く
+  setInterval(()=>{tripAddrRetryTick();},TRIP_ADDR_RETRY_TICK_MS);
+  window.addEventListener('online',()=>{tripAddrRetryState={};setTimeout(()=>{tripAddrRetryTick();},3000);});
   // 同じ端末で複数タブ・ウィンドウを開いていた場合、あるタブで退勤しても
   // 開きっぱなしの別タブは「出勤中」のまま5秒おきに位置情報を送信し続けてしまい、
   // 仲間の地図・仲間リストからいつまでもアイコンが消えない原因になっていた。
@@ -6185,20 +6188,89 @@ function reverseGeocodeForTrip(lat,lng){
 }
 // 先に「緯度,経度」で出した住所が、あとから取れた時に、カードの住所を差し替える。手で直した住所は、そのまま（差し替えない）。
 // 降車の住所は、乗り場別タブの集計（住所が取れていなかった記録の時には、できなかった分）も、ここで行う
+// 差し替えたら true を返す（差し替えなかった時は false）
+function applyTripAddr(ts,field,coordText,addr,afterFill){
+  if(!addr||isCoordText(addr))return false; // 取れなかった（そのまま）
+  const d=destinations.find(x=>x&&x.type==='trip'&&x.ts===ts);
+  if(!d||d[field]!==coordText)return false; // カードが無い、または、手で直した
+  d[field]=addr;
+  saveDests();renderDests();
+  if(db&&isRankingOptedIn()){
+    db.ref('team_dests/'+myId).orderByChild('ts').equalTo(ts).once('value',snap=>{
+      snap.forEach(child=>child.ref.update({[field]:addr}));
+    });
+  }
+  if(afterFill)afterFill(d,addr);
+  return true;
+}
 function fillLateTripAddr(ts,field,coordText,latePromise,afterFill){
-  latePromise.then(addr=>{
-    if(!addr||isCoordText(addr))return; // 取れなかった（そのまま）
-    const d=destinations.find(x=>x&&x.type==='trip'&&x.ts===ts);
-    if(!d||d[field]!==coordText)return; // カードが無い、または、手で直した
-    d[field]=addr;
-    saveDests();renderDests();
-    if(db&&isRankingOptedIn()){
-      db.ref('team_dests/'+myId).orderByChild('ts').equalTo(ts).once('value',snap=>{
-        snap.forEach(child=>child.ref.update({[field]:addr}));
-      });
+  latePromise.then(addr=>{applyTripAddr(ts,field,coordText,addr,afterFill);}).catch(err=>console.error('late trip address failed',err));
+}
+// ===== 住所が「緯度,経度」のままのカードを、あとから自動で取り直す =====
+// 降車・乗車の住所の取得に失敗した（電波が弱い・地図サービスの不調など）時、カードは、住所の代わりに「緯度,経度」の文字で作られる。上のfillLateTripAddrは、
+// 取得が「遅れただけ」の時にだけ、差し替える。取得が「失敗して終わった」時は、そのまま残り、手で直すしかなかった。アプリを開いている間、一定の間隔で、
+// 「緯度,経度」のままの住所を探し、1件ずつ取り直す。取れたら、カード・共有のデータ・乗り場別の送り先の集計を、取れた住所に直す。手で直した住所は、
+// 「緯度,経度」ではなくなっているため、対象にならない（そのまま）
+const TRIP_ADDR_RETRY_TICK_MS=20*1000;      // 探す間隔。1回に1件だけ取るため、地図サービスの「1秒に1回まで」を、十分に下回る
+const TRIP_ADDR_RETRY_MIN_AGE_MS=60*1000;   // カードを作ってから、これだけ待つ（その間は、取得が遅れただけの場合の差し替え＝fillLateTripAddrに任せる）
+const TRIP_ADDR_RETRY_TIMEOUT_MS=15*1000;   // 1回の取得に待つ時間
+const TRIP_ADDR_RETRY_DELAYS_MS=[30*1000,2*60*1000,5*60*1000,15*60*1000,30*60*1000,60*60*1000]; // 取れなかった時の、次までの間隔。この回数で、あきらめる（アプリを開き直すと、また最初から）
+const TRIP_ADDR_RETRY_FIELDS=['alightAddr','boardAddr'];
+let tripAddrRetryState={}; // {"ts|欄":{tries,nextAt}}
+let tripAddrRetryBusy=false;
+// 「35.xxxx,139.xxxx」の形の文字から、緯度・経度を取り出す（coordAddrTextの逆）
+function parseCoordText(s){
+  const m=String(s||'').match(/^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/);
+  return m?{lat:parseFloat(m[1]),lng:parseFloat(m[2])}:null;
+}
+// 住所を取る（待つ時間の上限つき）。取れなかった時は、coordAddrTextの文字（isCoordTextが true になる文字）を返す
+function reverseGeocodeWithTimeout(lat,lng,ms){
+  return new Promise(resolve=>{
+    let done=false;
+    const fail=()=>{if(done)return;done=true;resolve(coordAddrText(lat,lng));};
+    const timer=setTimeout(fail,ms);
+    reverseGeocode(lat,lng).then(a=>{if(done)return;done=true;clearTimeout(timer);resolve(a);},()=>{clearTimeout(timer);fail();});
+  });
+}
+// 取り直す相手を探して、1件だけ取り直す（新しいカードから）。取れなかった時は、間隔をあけて、もう一度（TRIP_ADDR_RETRY_DELAYS_MS）
+async function tripAddrRetryTick(){
+  if(tripAddrRetryBusy)return;
+  if(typeof navigator!=='undefined'&&navigator.onLine===false)return; // 電波が無い間は、取りに行かない（取れなかった回数にも、数えない）
+  const now=Date.now();
+  let target=null;
+  for(let i=destinations.length-1;i>=0&&!target;i--){
+    const d=destinations[i];
+    if(!d||d.type!=='trip'||d.test||d.manual||!Number.isFinite(d.ts))continue;
+    if(now-d.ts<TRIP_ADDR_RETRY_MIN_AGE_MS)continue;
+    for(const field of TRIP_ADDR_RETRY_FIELDS){
+      const text=d[field];
+      if(!isCoordText(text))continue;
+      const st=tripAddrRetryState[d.ts+'|'+field];
+      if(st&&(st.tries>=TRIP_ADDR_RETRY_DELAYS_MS.length||now<st.nextAt))continue;
+      const c=parseCoordText(text);
+      if(!c)continue;
+      target={ts:d.ts,field,text,c};
+      break;
     }
-    if(afterFill)afterFill(d,addr);
-  }).catch(err=>console.error('late trip address failed',err));
+  }
+  if(!target)return;
+  tripAddrRetryBusy=true;
+  const key=target.ts+'|'+target.field;
+  try{
+    const addr=await reverseGeocodeWithTimeout(target.c.lat,target.c.lng,TRIP_ADDR_RETRY_TIMEOUT_MS);
+    // 降車の住所は、乗り場別タブの送り先の集計にも入れる（住所が取れていなかった記録の時には、入っていないため）
+    const afterFill=target.field==='alightAddr'?(d,a)=>{if(d.boardSpot)recordSpotDestStat(d.boardSpot,a);}:null;
+    if(applyTripAddr(target.ts,target.field,target.text,addr,afterFill)){
+      delete tripAddrRetryState[key];
+    }else{
+      // 取れなかった（または、取っている間に、手で直された・消された）
+      const st=tripAddrRetryState[key]||{tries:0,nextAt:0};
+      st.tries++;
+      st.nextAt=Date.now()+TRIP_ADDR_RETRY_DELAYS_MS[Math.min(st.tries-1,TRIP_ADDR_RETRY_DELAYS_MS.length-1)];
+      tripAddrRetryState[key]=st;
+    }
+  }catch(e){console.error('住所の取り直しに失敗しました',e);}
+  finally{tripAddrRetryBusy=false;}
 }
 async function createTripEntry(alightLat,alightLng,presetTs,fallbackBoardTs,skipSpotDestStat){
   const saved=boardInfo; // capture before async
