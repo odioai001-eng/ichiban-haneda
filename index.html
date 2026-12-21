@@ -44,7 +44,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- v20261216-1 -->
+<!-- v20261221-1 -->
 <title>イチバン羽田チームアプリ</title>
 <link rel="apple-touch-icon" href="https://odioai001-eng.github.io/ichiban-haneda/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1665,7 +1665,7 @@ const FIREBASE_CONFIG = {
 };
 // 修正をpushしても、アプリを起動しっぱなしだと古いプログラムのまま動き続けてしまうため、
 // サーバー側のこの値が変わったら「更新があります」バナーで気づけるようにする
-const APP_BUILD='20261216-1';
+const APP_BUILD='20261221-1';
 // 各自のスマホが計算して送る「本日・今月の売上」（team_sales）の計算方法の版。計算方法を直したときだけ上げる。
 // 1 = 月末に始めた夜勤の売上が今月に混ざる／本日に前の営業日の売上が出る不具合が残っていた版（calcVerを送らない）
 // 2 = それらを直した版。仲間の画面は、各自のスマホが送った値をそのまま表示するため、更新していないスマホの値は、
@@ -5738,6 +5738,13 @@ setInterval(()=>{
   }
 },2000);
 
+// 仲間の状況パネルで、送り先のカード（📋）を開いている仲間のid。開いていなければnull。開くのは1人だけ（別の仲間の📋を押すと、そちらに切り替わる）。
+// もう一度同じ📋を押すか、パネルを開き直すまで、開いたままにする。一覧（updateDriverList）は、仲間の位置・状態が届くたびに描き直されるため、
+// 開いているかどうかは、画面の部品ではなくここに覚えておき、描き直すたびに、その仲間のカードを開いた状態で作る
+// （以前は、描き直しのたびに閉じた状態に戻り、📋を押して約0.5秒でカードが消えていた）
+let openDriverDestsId=null;
+// 一覧に最後に描いたHTML（updateDriverListで、見た目が変わらない時に描き直さないための比較用）
+let lastDriverListHtml=null;
 function makeDriverRow(id, d, isMe){
   const age=Date.now()-(d.ts||0);
   const alive=isMe?isDuty:(age<PEER_ALIVE_MS&&d.dutyActive===true);
@@ -5781,11 +5788,11 @@ function makeDriverRow(id, d, isMe){
       </div>
     </div>
   </div>
-  ${!isMe?`<div id="ddests-${id}" class="white-list" style="display:none;padding:0 10px 10px"></div>`:''}`;
+  ${!isMe?`<div id="ddests-${id}" class="white-list" style="display:${openDriverDestsId===id?'block':'none'};padding:0 10px 10px">${openDriverDestsId===id?driverDestsHtml(id):''}</div>`:''}`;
 
 }
 
-function updateDriverList(){
+function updateDriverList(force){
   const container=document.getElementById('driver-list-inner');
   const myName=localStorage.getItem('taxi_name')||'自分';
   const myCar=localStorage.getItem('taxi_car')||'';
@@ -5805,7 +5812,10 @@ function updateDriverList(){
     }
     return makeDriverRow(id,d,false);
   }).join('');
-  container.innerHTML=myRow+peerRows||'<div style="text-align:center;color:var(--muted);font-size:17px;padding:24px 20px">仲間がいません</div>';
+  const html=myRow+peerRows||'<div style="text-align:center;color:var(--muted);font-size:17px;padding:24px 20px">仲間がいません</div>';
+  // 前に描いたものと同じ内容なら、描き直さない。仲間の位置は5秒おきに届くが、見た目（名前・状態・「○分前に更新」・待機の分・住所）が変わるのは、
+  // そのうちのわずかで、そのたびに全部を作り直すと、開いている送り先のカードを読んでいる最中や、ボタンを押す瞬間に、部品が入れ替わってしまう
+  if(force||html!==lastDriverListHtml){container.innerHTML=html;lastDriverListHtml=html;}
   document.getElementById('online-count').textContent=`${online}人`;
 }
 
@@ -5845,20 +5855,18 @@ function getEffectiveShiftStart(dutyStartTs){
   const nineAM=new Date(nowD.getFullYear(),nowD.getMonth(),nowD.getDate(),9,0,0,0).getTime();
   return now>=nineAM?nineAM:nineAM-24*3600*1000;
 }
-function toggleDriverDests(id){
-  const el=document.getElementById('ddests-'+id);
-  if(!el)return;
-  if(el.style.display!=='none'){el.style.display='none';return;}
+// 仲間の送り先のカード（📋）の中身のHTML。出勤（または午前9時のリセット）以降の記録だけを、新しい順に出す
+function driverDestsHtml(id){
   const entries=Object.values(teamDests[id]||{}).filter(e=>e.type==='trip');
-  if(!entries.length){el.innerHTML='<div style="font-size:15px;color:var(--muted);padding:6px 0">送先の記録がありません</div>';el.style.display='block';return;}
+  if(!entries.length)return '<div style="font-size:15px;color:var(--muted);padding:6px 0">送先の記録がありません</div>';
   entries.sort((a,b)=>(b.ts||0)-(a.ts||0));
   const driverDutyStart=getEffectiveShiftStart((driverData[id]&&driverData[id].dutyStartTs)||0);
   const tripsSorted=entries.filter(e=>(e.ts||0)>=driverDutyStart).sort((a,b)=>(a.ts||0)-(b.ts||0));
   const numMap=new Map();tripsSorted.forEach((e,i)=>numMap.set(e.ts,i+1));
   // 表示自体も、出勤（または午前9時のリセット）以降の記録に限定する
   const shown=entries.filter(e=>(e.ts||0)>=driverDutyStart);
-  if(!shown.length){el.innerHTML='<div style="font-size:15px;color:var(--muted);padding:6px 0">本日の送先の記録がありません</div>';el.style.display='block';return;}
-  el.innerHTML=shown.map(e=>{
+  if(!shown.length)return '<div style="font-size:15px;color:var(--muted);padding:6px 0">本日の送先の記録がありません</div>';
+  return shown.map(e=>{
     const no=numMap.get(e.ts)||'';
     const {boardDesc,alightDesc,waitStr,isAbure,historyStr}=buildTripDesc(e);
     return `<div style="border:2px solid #fff;border-radius:10px;padding:10px 12px;margin-bottom:8px;background:var(--surface)">
@@ -5875,7 +5883,12 @@ function toggleDriverDests(id){
       ${waitStr?`<div style="font-size:14px;color:var(--muted);margin-top:3px">${waitStr}</div>`:''}
     </div>`;
   }).join('');
-  el.style.display='block';
+}
+// 📋: その仲間の送り先のカードを開く／閉じる。開いている仲間をもう一度押すと閉じる。別の仲間の📋を押すと、そちらに切り替わる（前の仲間の分は閉じる）。
+// 開いたカードは、一覧が描き直されても（仲間の位置が届くたび・30秒おき）、閉じずに、そのまま残る
+function toggleDriverDests(id){
+  openDriverDestsId=(openDriverDestsId===id)?null:id;
+  updateDriverList(true);
 }
 
 function toggleDriverPanel(){
@@ -5884,7 +5897,7 @@ function toggleDriverPanel(){
   if(hPanel)hPanel.classList.remove('open');
   p.classList.toggle('open');
   const isOpen=p.classList.contains('open');
-  if(isOpen)updateDriverList();
+  if(isOpen){openDriverDestsId=null;updateDriverList();} // 開き直した時は、前に開いていた送り先のカードは閉じた状態から始める
   syncZoomCtrlVisibility(!isOpen);
 }
 
