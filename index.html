@@ -44,7 +44,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- v20261221-1 -->
+<!-- v20261223-1 -->
 <title>イチバン羽田チームアプリ</title>
 <link rel="apple-touch-icon" href="https://odioai001-eng.github.io/ichiban-haneda/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1665,7 +1665,7 @@ const FIREBASE_CONFIG = {
 };
 // 修正をpushしても、アプリを起動しっぱなしだと古いプログラムのまま動き続けてしまうため、
 // サーバー側のこの値が変わったら「更新があります」バナーで気づけるようにする
-const APP_BUILD='20261221-1';
+const APP_BUILD='20261223-1';
 // 各自のスマホが計算して送る「本日・今月の売上」（team_sales）の計算方法の版。計算方法を直したときだけ上げる。
 // 1 = 月末に始めた夜勤の売上が今月に混ざる／本日に前の営業日の売上が出る不具合が残っていた版（calcVerを送らない）
 // 2 = それらを直した版。仲間の画面は、各自のスマホが送った値をそのまま表示するため、更新していないスマホの値は、
@@ -5866,9 +5866,14 @@ function driverDestsHtml(id){
   // 表示自体も、出勤（または午前9時のリセット）以降の記録に限定する
   const shown=entries.filter(e=>(e.ts||0)>=driverDutyStart);
   if(!shown.length)return '<div style="font-size:15px;color:var(--muted);padding:6px 0">本日の送先の記録がありません</div>';
+  // 運賃は、「仲間の送り先」ページ（renderTeamDests）と同じ規則で出す。自分も相手もランキングに参加している
+  // （＝お互い売上を公開している）時だけ。teamSales[id]は、その人がランキングに参加している時にだけ存在する
+  const showFare=isRankingOptedIn()&&!!teamSales[id];
   return shown.map(e=>{
     const no=numMap.get(e.ts)||'';
     const {boardDesc,alightDesc,waitStr,isAbure,historyStr}=buildTripDesc(e);
+    // 数字でない値（仲間のデータが壊れている等）は、そのまま画面に出さない
+    const fare=showFare?Number(e.fare):0;
     return `<div style="border:2px solid #fff;border-radius:10px;padding:10px 12px;margin-bottom:8px;background:var(--surface)">
       ${no?`<div style="font-size:17px;font-weight:800;color:var(--accent);margin-bottom:3px">#${no}</div>`:''}
       <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:4px">
@@ -5881,6 +5886,7 @@ function driverDestsHtml(id){
         <span style="font-size:16px;font-weight:600;line-height:1.35;${isAbure?'color:var(--red)':''}">${alightDesc}</span>
       </div>
       ${waitStr?`<div style="font-size:14px;color:var(--muted);margin-top:3px">${waitStr}</div>`:''}
+      ${(Number.isFinite(fare)&&fare>0)?`<div style="font-size:16px;font-weight:800;color:var(--green);margin-top:5px">💰 ¥${fare.toLocaleString()}</div>`:''}
     </div>`;
   }).join('');
 }
