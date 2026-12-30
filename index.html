@@ -44,7 +44,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- v20261223-1 -->
+<!-- v20261231-1 -->
 <title>イチバン羽田チームアプリ</title>
 <link rel="apple-touch-icon" href="https://odioai001-eng.github.io/ichiban-haneda/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1665,7 +1665,7 @@ const FIREBASE_CONFIG = {
 };
 // 修正をpushしても、アプリを起動しっぱなしだと古いプログラムのまま動き続けてしまうため、
 // サーバー側のこの値が変わったら「更新があります」バナーで気づけるようにする
-const APP_BUILD='20261223-1';
+const APP_BUILD='20261231-1';
 // 各自のスマホが計算して送る「本日・今月の売上」（team_sales）の計算方法の版。計算方法を直したときだけ上げる。
 // 1 = 月末に始めた夜勤の売上が今月に混ざる／本日に前の営業日の売上が出る不具合が残っていた版（calcVerを送らない）
 // 2 = それらを直した版。仲間の画面は、各自のスマホが送った値をそのまま表示するため、更新していないスマホの値は、
@@ -6747,7 +6747,8 @@ function renderRankTodayPersonal(){
   }else{
     const shiftLog=JSON.parse(localStorage.getItem('taxi_shift_log')||'[]');
     const lastShift=shiftLog.length?shiftLog.reduce((a,b)=>(!a||b.endTs>a.endTs)?b:a,null):null;
-    if(lastShift){rangeStart=lastShift.startTs;rangeEnd=lastShift.endTs;}
+    // 退勤時刻ちょうどの記録も入れる（下の絞り込みは「rangeEndより前」なので、1ミリ秒ぶん広げる。本日の売上・「本日」の一覧と同じ数え方）
+    if(lastShift){rangeStart=lastShift.startTs;rangeEnd=lastShift.endTs+1;}
     else{rangeStart=getBusinessDayStart();rangeEnd=rangeStart+24*3600*1000;}
   }
   const trips=destinations.filter(d=>d.type==='trip'&&d.fare>0&&(d.ts||0)>=rangeStart&&(d.ts||0)<rangeEnd).slice().sort((a,b)=>(b.fare||0)-(a.fare||0));
@@ -11659,7 +11660,10 @@ function computeTripNumbers(tripsAscByTs){
   const numMap=new Map();
   const counters={};
   tripsAscByTs.forEach(t=>{
-    const idx=shifts.findIndex(s=>(t.ts||0)>=s.start&&(t.ts||0)<(s.end||Infinity));
+    // 退勤時刻ちょうどの記録も、その勤務に入れる（本日の売上・「本日」の一覧・月の売上は、どれも退勤時刻ちょうどを入れている）。
+    // 以前は、ここだけ「退勤時刻より前」しか入れなかったため、退勤時刻と同じ時刻の記録（手動で記録した営業の降車時刻を、退勤時刻に
+    // 合わせた時など）が、勤務の外として扱われ、「本日」の一覧には出るのに、通し番号が#1に戻っていた
+    const idx=shifts.findIndex(s=>(t.ts||0)>=s.start&&(t.ts||0)<=(s.end||Infinity));
     // 出退勤の記録（taxi_shift_log）が無い期間の記録は、以前は全部まとめて
     // 'unknown'という1つの連番にしていたため、出退勤を記録しないまま何日も
     // 経過すると、通し番号が日をまたいでどんどん増え続けてしまっていた。
@@ -12056,6 +12060,53 @@ function closeManualTripModal(){
   document.getElementById('manual-trip-overlay').classList.remove('open');
 }
 
+// ===== 退勤のあとに「手動で記録」した営業を、直前の勤務に含める =====
+// 本日の売上・「本日」の一覧・通し番号（#1、#2…）・ランキングは、どれも「出勤〜退勤の間の時刻の記録」だけを数える。そのため、退勤のあとの
+// 時刻で手動で記録した営業は、どこにも数えられず、通し番号も#1から数え直されていた（記録した本人には、記録したのに、売上に入っていない
+// ように見える）。直前に終わった勤務（退勤から3時間以内）があれば、その退勤時刻を、記録した営業の少しあとに直せば、勤務に含められる。
+// 勤務時間がふえるため、勝手には直さず、必ず確認してから直す。直せない時（直前の勤務が無い・3時間より前・未来の時刻・次の勤務や今の出勤と
+// 重なる）や、もう勤務の中の時刻の時は、何もしない
+const SHIFT_EXTEND_MAX_MS=3*3600*1000;
+function findShiftToExtendForTs(ts){
+  if(!(ts>0)||ts>Date.now()+60*1000)return null; // 未来の時刻まで、退勤を延ばさない（1分の余裕は、端末の時計のずれ用）
+  const done=JSON.parse(localStorage.getItem('taxi_shift_log')||'[]').filter(s=>s&&s.startTs&&s.endTs);
+  const curStart=(isDuty&&dutyStart)?dutyStart.getTime():null;
+  if(done.some(s=>ts>=s.startTs&&ts<=s.endTs))return null; // もう、どれかの勤務の中の時刻
+  const prev=done.filter(s=>s.endTs<ts).sort((a,b)=>b.endTs-a.endTs)[0]; // 直前に終わった勤務
+  if(!prev||ts-prev.endTs>SHIFT_EXTEND_MAX_MS)return null;
+  const newEndTs=Math.floor(ts/60000)*60000+60000; // 営業の時刻の、次の分（秒の端数があっても、営業が必ず勤務の中に入る）
+  const nextStarts=done.filter(s=>s.startTs>ts).map(s=>s.startTs);
+  if(curStart!==null)nextStarts.push(curStart);
+  if(nextStarts.some(st=>newEndTs>st))return null; // 次の勤務・今の出勤と重なってしまう（今の出勤の中の時刻も、ここで除かれる）
+  return {startTs:prev.startTs,oldEndTs:prev.endTs,newEndTs};
+}
+// 勤務（出勤時刻がstartTs）の退勤時刻を直す。設定の「勤務時間管理」で退勤時刻を直す時（editShiftEntry）と、同じ式・同じ更新
+function extendShiftEndTo(startTs,newEndTs){
+  const log=JSON.parse(localStorage.getItem('taxi_shift_log')||'[]');
+  const i=log.findIndex(s=>s&&s.startTs===startTs);
+  if(i<0)return false;
+  log[i].endTs=newEndTs;
+  log[i].durationSec=Math.floor((newEndTs-startTs)/1000)+1800; // 通常の退勤処理・手動修正と同じ+30分ボーナスを適用
+  safeSaveLocalArray('taxi_shift_log',log,'出退勤記録');
+  renderWorkStats();
+  renderSalesStats();
+  pushTeamSales(); // 本日の売上に数える勤務の時間帯が変わるため、ランキングへも送り直す
+  return true;
+}
+// 退勤のあとの時刻の営業を記録する時に、勤務に含めるかをたずねる。戻り値: 'included'=含めた／'declined'=含めなかった／null=たずねる必要が無かった
+function offerIncludeTripInShift(ts){
+  if(testMode)return null; // 管理者のテスト出勤中は、本物の勤務記録を触らない
+  const f=findShiftToExtendForTs(ts);
+  if(!f)return null;
+  const hm=t=>new Date(t).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'});
+  const addMin=Math.round((f.newEndTs-f.oldEndTs)/60000);
+  const h=Math.floor(addMin/60),m=addMin%60;
+  const addText=(h?`${h}時間`:'')+((m||!h)?`${m}分`:'');
+  const ok=confirm(`この営業の時刻（${hm(ts)}）は、退勤（${hm(f.oldEndTs)}）のあとです。\nこのままだと、本日の売上・通し番号・ランキングに入りません。\n\n退勤時刻を ${hm(f.newEndTs)} に直して、この営業を勤務に含めますか？\n（勤務時間が${addText}ふえます）\n\nOK … 含める\nキャンセル … 含めずに記録する`);
+  if(!ok)return 'declined';
+  return extendShiftEndTo(f.startTs,f.newEndTs)?'included':null;
+}
+
 function saveManualTrip(){
   const boardTime=document.getElementById('mt-board-time').value;
   const boardAddr=document.getElementById('mt-board-addr').value.trim();
@@ -12080,6 +12131,9 @@ function saveManualTrip(){
   const tripDate=new Date(y,mo-1,da+(crossesMidnight?1:0),th||0,tm||0,0);
   const dateStr=tripDate.toLocaleDateString('ja-JP',{month:'2-digit',day:'2-digit'});
   const tripTs=tripDate.getTime();
+  // 退勤のあとの時刻なら、勤務に含めるかをたずねる（含めると、この営業が本日の売上・通し番号・ランキングに入る）。
+  // カードを作る前に直しておくことで、最初に出す一覧から、正しい通し番号になる
+  const shiftOffer=offerIncludeTripInShift(tripTs);
   const entry={
     type:'trip',
     manual:true,
@@ -12101,7 +12155,8 @@ function saveManualTrip(){
   if(!tooOldToShare)pushDestToFirebase(entry);
   if(fare>0)saveFareEntry(fare,0,tripTs,null,0,0,0,null,tripTs);
   closeManualTripModal();
-  toast(tooOldToShare?'✅ 手動で記録しました（保存期間より前の日付のため、仲間には共有せず、この端末にだけ残します）':'✅ 手動で記録しました');
+  const shiftNote=shiftOffer==='included'?'（退勤時刻を直して、勤務に含めました）':shiftOffer==='declined'?'（退勤のあとの時刻のため、本日の売上には入りません）':'';
+  toast(tooOldToShare?'✅ 手動で記録しました（保存期間より前の日付のため、仲間には共有せず、この端末にだけ残します）':'✅ 手動で記録しました'+shiftNote);
 }
 function rmDest(i){
   const d=destinations[i];
