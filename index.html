@@ -44,7 +44,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- v20261231-1 -->
+<!-- v20270101-1 -->
 <title>イチバン羽田チームアプリ</title>
 <link rel="apple-touch-icon" href="https://odioai001-eng.github.io/ichiban-haneda/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1665,7 +1665,7 @@ const FIREBASE_CONFIG = {
 };
 // 修正をpushしても、アプリを起動しっぱなしだと古いプログラムのまま動き続けてしまうため、
 // サーバー側のこの値が変わったら「更新があります」バナーで気づけるようにする
-const APP_BUILD='20261231-1';
+const APP_BUILD='20270101-1';
 // 各自のスマホが計算して送る「本日・今月の売上」（team_sales）の計算方法の版。計算方法を直したときだけ上げる。
 // 1 = 月末に始めた夜勤の売上が今月に混ざる／本日に前の営業日の売上が出る不具合が残っていた版（calcVerを送らない）
 // 2 = それらを直した版。仲間の画面は、各自のスマホが送った値をそのまま表示するため、更新していないスマホの値は、
@@ -3551,6 +3551,8 @@ function handleGpsFix(pos,source){
     // 不具合があった。捕捉モードの読み取りは、既存の精度フィルター・デバウンス・
     // 退場確定の待ち時間で十分に誤検知を防げるため、通常の判定ロジックに乗せる
     checkGeofences(myLat,myLng,isColdStart,myAccuracy);
+    // 乗り場の記録が取れない時の、待機の終わりの保険（乗り場の周りを出た時刻。詳しくはterminalZoneの説明）
+    try{trackTerminalZoneExit();}catch(e){console.error('乗り場の周りの出入りの判定に失敗しました',e);}
     healStalePoolWait();
     // 国際線プールの待機が、国内線プールまで残らないようにする（②③。詳しくはisIntlCpの上の説明）
     healStaleIntlWait();
@@ -4710,7 +4712,11 @@ let boardInfo=null;          // 実車時の乗車情報
 //    まま、先にプール本体の円を出た時は、そこでは確定させず、乗り場を出た時刻で確定する
 //    （乗り場を出た時に、すでにプール本体の円の外にいれば、その時刻を、その場で確定する）
 //  ・国際線は、第3プール自体が乗り場のため、第3プールの退場が確定した時刻を使う
-// boardDep: {startTs:待機の起点, spotTs:乗り場を出た時刻の候補, endTs:確定した出発時刻}
+//  ・乗り場に入って出た記録が取れないまま（屋根の下などで、GPSの精度が乗り場の判定に足りない時）、プール本体の円を出た時は、そこでは確定させず、
+//    乗り場の周り（プール本体の中心から、登録してある乗り場をすべて含む円。terminalZone）を出た時刻で確定する（trackTerminalZoneExit）。
+//    実車ボタンを押した時に、乗り場の周りの中にいれば、出た時刻が確定するまで待つ。乗り場を登録していない時は、これまでどおり、プール本体の円を出た時刻
+// boardDep: {startTs:待機の起点, spotTs:乗り場を出た時刻の候補, endTs:確定した出発時刻, endBy:endTsの種類('stand'|'zone'|'pool'),
+//            poolExitTs:乗り場の記録が無いまま、プール本体の円を出た時刻（乗り場の周りを出るのを待っている間だけ）, zoneExitTs:乗り場の周りを出た時刻}
 // リロードしても失われないよう、localStorageにも保存する
 const BOARD_DEP_KEY='taxi_board_dep';
 // 出発の記録がこれより古い場合は、別の乗車のものとみなして使わない
@@ -5152,21 +5158,50 @@ function setStatus(s){
     let waitEndTs=null;
     let departurePending=false;
     let staleDep=false;
+    let endByUsed=null;   // 待機の終わりに使った時刻の種類（診断用。recordPressLog参照）
+    let zoneWait=false;   // プールの円を出たあと、乗り場の周りの中にいる（乗り場の記録が取れていない）
     if(boardDep){
-      const depTs=boardDep.endTs||((!isInBoardArea()&&boardDep.spotTs)||null);
-      if(depTs&&Date.now()-depTs<BOARD_DEP_MAX_AGE_MS){
-        waitEndTs=depTs;
-        // 出発の記録に残した待機の起点（到着時刻）の方が古ければ、そちらを使う。
-        // 出発の後は到着時刻(cpArriveTs)が消えているため、上の起点が、待機タイマーの
-        // 開始時刻など、実際の到着より新しい時刻になっていることがある
-        if(boardDep.startTs&&(!waitStartTsUsed||boardDep.startTs<waitStartTsUsed))waitStartTsUsed=boardDep.startTs;
+      let depTs=boardDep.endTs||null,depBy=depTs?(boardDep.endBy||'stand'):null;
+      if(!depTs&&!isInBoardArea()&&boardDep.spotTs){depTs=boardDep.spotTs;depBy='stand';}
+      // 乗り場の記録が無いまま、プールの円を出ただけの時（handleBoardAreaDeparture参照）: いま乗り場の周りの中にいれば、お客様を乗せて出発するのは、これから
+      // （乗り場へ向かっている途中か、乗り場で待っている）なので、出発の確定を待つ。外にいれば、乗り場の周りを出た時刻（分かっていれば）を、出発の時刻にする
+      // （乗り場の周りを出た時刻が分からなければ、これまでどおり、プールの円を出た時刻）
+      const recentPoolExit=boardDep.poolExitTs&&Date.now()-boardDep.poolExitTs<BOARD_DEP_MAX_AGE_MS;
+      if(!depTs&&recentPoolExit){
+        if(terminalZone()&&insideTerminalZoneNow())zoneWait=true;
+        else{
+          const zt=(zoneOutSinceTs&&zoneOutSinceTs>boardDep.poolExitTs)?zoneOutSinceTs:null;
+          depTs=zt||boardDep.poolExitTs;depBy=zt?'zone':'pool';
+        }
       }
+      if(depTs&&Date.now()-depTs<BOARD_DEP_MAX_AGE_MS){
+        waitEndTs=depTs;endByUsed=depBy;
+      }
+      // 出発の記録に残した待機の起点（到着時刻）の方が古ければ、そちらを使う。
+      // 出発の後は到着時刻(cpArriveTs)が消えているため、上の起点が、待機タイマーの
+      // 開始時刻など、実際の到着より新しい時刻になっていることがある
+      if((waitEndTs||zoneWait)&&boardDep.startTs&&(!waitStartTsUsed||boardDep.startTs<waitStartTsUsed))waitStartTsUsed=boardDep.startTs;
     }
     // 待機の起点より前の出発の記録は、この待機の出発ではない（前の待機の出発の記録が残っていた等の食い違い）。使わず、②・③と同じに扱う
-    if(waitEndTs&&waitEndTs<=(waitStartTsUsed||0)){waitEndTs=null;staleDep=true;}
+    if(waitEndTs&&waitEndTs<=(waitStartTsUsed||0)){waitEndTs=null;endByUsed=null;staleDep=true;}
+    // 乗り場に入った・出た記録が取れていなくても、すでに乗り場の周りを出ていれば、その時刻を、待機の終わりにする（乗り場に入った記録はあるのに、出た記録が
+    // GPSの精度が悪くて取れていない時に、押した時刻まで、または、いつまでも確定しないままにならないように）。外にいて、出た時刻が確定している時だけ
+    // （乗り場・プールで待っていた時だけ。号を選んでいる／プール・乗り場の中にいると判定している／出発の記録が残っている時。ほかの場所で始めた待機タイマーが、
+    // たまたま乗り場の周りを通っただけで、途中で終わらないように）
+    const terminalWait=boardSpot!=='国際線'&&(/^[1-4]号$/.test(boardSpot||'')||isInBoardArea()||!!(boardDep&&boardDep.startTs));
+    if(!waitEndTs&&terminalWait&&lastZoneExitTs&&waitStartTsUsed&&lastZoneExitTs>waitStartTsUsed&&Date.now()-lastZoneExitTs<BOARD_DEP_MAX_AGE_MS
+       &&terminalZone()&&!insideTerminalZoneNow()){
+      waitEndTs=lastZoneExitTs;endByUsed='zone';zoneWait=false;
+    }
+    // 号を選んでいて、乗り場の周りの中にいるのに、出発の記録が無い時（選んだ乗り場へ向かう途中に、別の乗り場に入って出た時に、前の記録が消えた等）も、
+    // まだ乗り場の周りの中にいて、出発していないとみなして、出た時刻が分かるまで待つ
+    if(!waitEndTs&&!zoneWait&&/^[1-4]号$/.test(boardSpot||'')&&terminalZone()&&insideTerminalZoneNow())zoneWait=true;
     // 乗り場・プールの中にいて、出発がまだ確定していない時は、出発が確定するまで待つ。待機の起点が分からない時も同じ（起点が無くても、押した時刻で、
     // チャットの出発の通知が出ないようにするため）
-    if(!waitEndTs&&isInBoardArea())departurePending=true;
+    if(!waitEndTs&&(isInBoardArea()||zoneWait))departurePending=true;
+    // 出発の確定を待つ間は、乗り場の周りを出た時刻も、確定の保険にする（乗り場・プールを出た記録が、GPSの精度が悪くて取れなくても、待機がいつまでも確定しないままにならない
+    // ように。trackTerminalZoneExit参照）。国内線の待機の時だけ（国際線の乗り場は、国内線の乗り場の周りとは別の場所）
+    const zoneWatch=departurePending&&boardSpot!=='国際線'&&!!terminalZone();
     // 出発が確定している時はその時刻、そうでなければ押した時刻
     const waitEndTsUsed=waitEndTs||Date.now();
     const waitMins=waitStartTsUsed?Math.round((waitEndTsUsed-waitStartTsUsed)/60000):null;
@@ -5223,7 +5258,7 @@ function setStatus(s){
       }
     }
     // 実車ボタンを押した時の判定を、診断用に控える（設定タブの「バックグラウンドのGPS診断」に出る）。失敗しても、実車の処理は止めない
-    recordPressLog(boardSpot,waitEndTs,waitStartTsUsed,departurePending,chatDecision,staleDep);
+    recordPressLog(boardSpot,waitEndTs,waitStartTsUsed,departurePending,chatDecision,staleDep,{endBy:endByUsed,zone:zoneWatch});
     // 国際線乗り場からの出発（実車ボタン・押し忘れ検知のいずれも）は、本人にも通知する
     if(boardSpot==='国際線'){
       sendNotif('✈️ 国際線乗り場を出発しました。','','intl-board-depart');
@@ -5268,7 +5303,7 @@ function setStatus(s){
     // 乗り場のエリア内（プール内）で押した場合は、出発が確定するまで待機時間の確定を待つ。
     // 出発が確定済みだった場合は、その記録はこの乗車で使い切る
     pendingWaitFinalize=departurePending
-      ?{startTs:waitStartTsUsed,boardSpot,chat:chatPending,statRef,histTs}
+      ?{startTs:waitStartTsUsed,boardSpot,chat:chatPending,statRef,histTs,zone:zoneWatch}
       :null;
     if(waitEndTs||staleDep)clearBoardDep();
     resetWait();
@@ -7623,13 +7658,19 @@ function departureLogHtml(){
 // 表示する。記録に失敗しても、実車の処理は止めない
 const PRESS_LOG_KEY='taxi_press_log';
 const PRESS_LOG_MAX=10;
-function recordPressLog(spot,depTs,startTs,pending,decision,stale){
+// endBy: 待機の終わりに使った時刻の種類（'stand'＝乗り場のエリアを出た時刻／'zone'＝乗り場の周りを出た時刻／'pool'＝プールの円を出た時刻／'press'＝実車ボタンを押した時刻）。
+// 出発の確定待ちの時は、確定した時に、patchPressLogEndで書き足す。zone: 乗り場の周りを出るのを待つ（乗り場の記録が取れなくても、待機をプールの円で終わらせないため）
+function recordPressLog(spot,depTs,startTs,pending,decision,stale,extra){
   try{
     const now=Date.now();
+    const x=extra||{};
     const e={
       at:now,spot:spot||null,
       inside:checkpoints.filter(c=>cpInside[c.id]&&isBoardRelatedCp(c)).map(c=>c.name),
       dep:depTs||null,
+      endBy:x.endBy||null,
+      zone:!!x.zone,
+      poolExit:(boardDep&&boardDep.poolExitTs)||null,
       cand:(boardDep&&boardDep.spotTs)||null,
       start:startTs||null,
       pending:!!pending,
@@ -7650,6 +7691,20 @@ function loadPressLog(){
     return Array.isArray(a)?a:[];
   }catch(e){return [];}
 }
+// 出発の確定待ちで押した時の記録（一番新しい、まだ終わりが書かれていないもの）に、確定した待機の終わりの時刻と、その種類を書き足す
+function patchPressLogEnd(endTs,endBy){
+  try{
+    const arr=loadPressLog();
+    for(let i=arr.length-1;i>=0;i--){
+      if(arr[i]&&arr[i].pending&&!arr[i].end&&!arr[i].endBy){
+        arr[i].end=endTs||null;arr[i].endBy=endBy||null;
+        localStorage.setItem(PRESS_LOG_KEY,JSON.stringify(arr));
+        return;
+      }
+    }
+  }catch(err){console.error('実車ボタンの判定の記録の書き足しに失敗しました',err);}
+}
+const END_BY_LABEL={stand:'乗り場のエリアを出た時刻',zone:'乗り場の周りを出た時刻',pool:'プールの円を出た時刻',press:'実車ボタンを押した時刻'};
 // 診断カードに表示する、直近の実車ボタンの判定の記録（新しい順に最大5件）
 function pressLogHtml(){
   const arr=loadPressLog().slice(-5).reverse();
@@ -7660,6 +7715,7 @@ function pressLogHtml(){
       '乗り場の選択 '+(e.spot||'なし'),
       'いると判定していた所 '+((e.inside&&e.inside.length)?e.inside.join('・'):'なし'),
       '出発の記録 '+(e.dep?t(e.dep):(e.cand?'候補 '+t(e.cand):(e.stale?'なし（待機の起点より前の記録は使わなかった）':'なし'))),
+      '待機の終わり '+((e.endBy&&END_BY_LABEL[e.endBy])?(e.end?t(e.end):(e.dep?t(e.dep):(e.endBy==='press'?t(e.at):'−')))+'（'+END_BY_LABEL[e.endBy]+'）':(e.pending?'出発の確定待ち'+(e.zone?'（乗り場の周りを出るまで）':''):'−'))+(e.poolExit?'・プールの円を出た '+t(e.poolExit):''),
       '待機の起点 '+t(e.start),
       '精度 '+(e.acc===null||e.acc===undefined?'−':e.acc+'m'),
       '位置の古さ '+(e.fixAgeMs===null||e.fixAgeMs===undefined?'−':(e.fixAgeMs<60000?Math.round(e.fixAgeMs/1000)+'秒':Math.round(e.fixAgeMs/60000)+'分')),
@@ -7700,6 +7756,85 @@ function isBoardRelatedCp(cp){
 // まま、先にプール本体の円を出ることがある（handleBoardAreaDeparture参照）
 function isInDomesticStandArea(){
   return checkpoints.some(c=>cpInside[c.id]&&!(c.spots&&c.spots.length>0)&&/^[1-4]号$/.test(spotLabelFromCheckpointName(c.name)||''));
+}
+// ===== 乗り場の記録が取れない時も、待機を「プールの円を出た時刻」で終わらせない（乗り場の周り＝terminalZone） =====
+// 乗り場のエリアは小さく（幅40m前後）、屋根の下・高架の近くなどでは、GPSの精度が、乗り場の判定に要る50m以内を満たせず、乗り場に「入った」「出た」という記録が
+// 残らないことがある。乗り場がプール本体の円の外にある時、これまでは、その間にプールの円を出た時刻が、そのまま待機の終わりになっていた。プールの円を出るのは、
+// 「乗り場へ呼ばれた」時で、お客様を乗せて出発した時ではないため、そのあとの乗り場での待機が、まるごと数えられず、チャットの出発通知・送り先カードの待機時間が、
+// プールにいた分だけになっていた。
+// 決まり: 登録してある乗り場（1〜4号）があって、乗り場の記録が無いまま、プールの円を出た時は、そこでは待機を終わらせない（handleBoardAreaDeparture）。
+//  ・乗り場に入って出た記録が取れれば、その出た時刻（これまでどおり）
+//  ・取れなければ、「乗り場の周り」を出た時刻。乗り場の周りは、プール本体の中心から、登録してある乗り場をすべて含む円（精度の悪いGPSでも区別できる大きさ）。
+//    実車ボタンを、乗り場の周りの中で押した時は、出た時刻が分かるまで待機の時間を確定させない（pendingWaitFinalize）。外で押した時は、出た時刻があればその時刻
+//    （乗り場に入った記録はあるのに、出た記録が取れない時も、同じ。乗り場の周りを出た時刻を、出発の時刻にする）
+//  ・選んでいる号と別の乗り場を、通り抜けただけの時は、その乗り場を出た時刻を、出発の候補にしない（handleBoardAreaDeparture）
+// 乗り場を登録していない時は、これまでどおり（プールの円を出た時刻が、待機の終わり）
+const TERMINAL_ZONE_MIN_EXTRA_M=150;     // プール本体の半径に足す、最低の余裕（m）
+const TERMINAL_ZONE_STAND_MARGIN_M=100;  // 登録してある乗り場の外周に足す余裕（m）
+const TERMINAL_ZONE_MAX_R_M=1200;        // プール本体からこれより遠くに登録された乗り場は、乗り場の周りの大きさに入れない（登録の間違いで、大きくなりすぎないように）
+const ZONE_EXIT_CONFIRM_MS=20000;        // 乗り場の周りの外に、この時間続けていたら、出たものとして確定する（GPSの一瞬のずれで出たことにしない）
+function domesticStandCps(){
+  return checkpoints.filter(c=>c.enabled&&c.lat!==null&&!(c.spots&&c.spots.length>0)&&/^[1-4]号$/.test(spotLabelFromCheckpointName(c.name)||''));
+}
+// （実車ボタンの処理からも呼ばれるため、万一ここで例外が出ても、実車ボタンを止めないように、乗り場の周りは「無い」ものとして返す）
+function terminalZone(){
+  try{
+    const stands=domesticStandCps();
+    if(!stands.length)return null;
+    const pool=checkpoints.find(c=>c.spots&&c.spots.length>0&&c.enabled&&c.lat!==null);
+    if(!pool)return null;
+    let r=(pool.radius||0)+TERMINAL_ZONE_MIN_EXTRA_M;
+    stands.forEach(s=>{
+      const reach=haversine(pool.lat,pool.lng,s.lat,s.lng)+cpOuterRadiusM(s)+TERMINAL_ZONE_STAND_MARGIN_M;
+      if(reach<=TERMINAL_ZONE_MAX_R_M&&reach>r)r=reach;
+    });
+    return Number.isFinite(r)?{lat:pool.lat,lng:pool.lng,r}:null;
+  }catch(e){console.error('乗り場の周りの計算に失敗しました',e);return null;}
+}
+function insideTerminalZoneNow(){
+  try{
+    const z=terminalZone();
+    if(!z||myLat===null||myLng===null)return false;
+    return haversine(myLat,myLng,z.lat,z.lng)<=z.r;
+  }catch(e){return false;}
+}
+let zoneOutSinceTs=null;   // 乗り場の周りの外にいる位置を、続けて受け取り始めた時刻
+let zoneWasInside=false;  // 乗り場の周りの中にいたことがあるか（最初から外にいる時は、「出た」ことにしない）
+let lastZoneExitTs=null;  // 乗り場の周りを出て、ZONE_EXIT_CONFIRM_MS以上、外にいた時の、外へ出た最初の位置の時刻（入り直したら消す）
+// 乗り場の周りを出た時刻を待っている間か（プールの円を出ただけで、出発が確定していない／実車ボタンを乗り場の周りの中で押して、出発の確定待ち）
+function zoneWatchActive(){
+  return !!((boardDep&&boardDep.poolExitTs&&!boardDep.endTs)||(pendingWaitFinalize&&pendingWaitFinalize.zone));
+}
+// 位置を受け取るたびに呼ぶ（handleGpsFix）。出勤中は、いつも、乗り場の周りの出入りを見て、外へ出た最初の位置の時刻（lastZoneExitTs）を控える。
+// 乗り場の記録が取れなかった時の、待機の終わりの代わりに使う（実車ボタンを押した時に、すでに乗り場の周りを出ていれば、その時刻。setStatus参照）。
+// 出発の確定を待っている間（zoneWatchActive）は、外へ出たと確定した時に、待機の終わりとして確定させる
+function trackTerminalZoneExit(){
+  const z=terminalZone();
+  if(!z||!isDuty||myLat===null||myLng===null){zoneOutSinceTs=null;zoneWasInside=false;lastZoneExitTs=null;return;}
+  if(typeof myAccuracy==='number'&&myAccuracy>GPS_MAX_ACCURACY_M)return;
+  if(haversine(myLat,myLng,z.lat,z.lng)<=z.r){zoneOutSinceTs=null;zoneWasInside=true;lastZoneExitTs=null;return;}
+  if(!zoneWasInside)return; // 乗り場の周りに入ったことが無い（最初から外にいる）: 出たことにはならない
+  const now=Date.now();
+  if(!zoneOutSinceTs){zoneOutSinceTs=now;return;}
+  if(now-zoneOutSinceTs<ZONE_EXIT_CONFIRM_MS)return;
+  if(!lastZoneExitTs)lastZoneExitTs=zoneOutSinceTs; // 走り続けても、最初に出た時刻のまま
+  if(zoneWatchActive())confirmZoneExit(lastZoneExitTs);
+}
+function confirmZoneExit(exitTs){
+  zoneOutSinceTs=null;
+  // 乗り場のエリアを出た記録（候補）が、すでにあれば、その時刻の方が、実際に乗り場を出た時刻に近いので、そちらを使う
+  // （乗り場の周りを出るより前に出ているはず。乗り場の周りを出た時刻は、乗り場の記録が取れない時の代わり）
+  const cand=(boardDep&&boardDep.spotTs>0&&boardDep.spotTs>(boardDep.startTs||0)&&boardDep.spotTs<=exitTs)?boardDep.spotTs:null;
+  const endTs=cand||exitTs,endBy=cand?'stand':'zone';
+  if(boardDep){
+    boardDep.endTs=endTs;boardDep.endBy=endBy;boardDep.zoneExitTs=exitTs;boardDep.spotTs=null;
+    saveBoardDep();
+  }
+  try{resolvePendingWait(endTs,false,endBy);}catch(e){console.error('待機の終わりの確定に失敗しました',e);}
+  // 待機列の計測（📏）: プールの円を出て、自分の乗り場の終点が決まらないまま待っている時（または、実車ボタンを押して、出発の確定待ちの時）は、同じ時刻にする
+  try{
+    if(laneMeasure&&(laneMeasure.closedTs||(laneMeasure.boarded&&laneMeasure.boarded.pending)))laneMeasureLeave(endTs,true);
+  }catch(e){console.error('待機列の計測の片付けに失敗しました',e);}
 }
 // 今、プール・乗り場のエリア内にいるか（＝出発がまだ確定していないか）
 function isInBoardArea(){
@@ -7778,7 +7913,14 @@ function handleBoardAreaDeparture(cp){
   const startTs=waitOriginTsForDeparture(cp);
   if(!boardDep)boardDep={};
   if(startTs&&(!boardDep.startTs||startTs<boardDep.startTs))boardDep.startTs=startTs;
-  if(label&&label!=='国際線'){
+  // 選んでいる号（1〜4号）と別の乗り場を、通り抜けただけの時（選んだ乗り場へ向かう途中で、別の乗り場のエリアを通った時）は、その乗り場を出た時刻を、
+  // 出発の候補にしない（選んだ乗り場で待つ時間が、まるごと数えられなくなるため）。選んだ乗り場に入った記録が取れれば、そこで、この記録は消える（onArrival）。
+  // 取れなければ、乗り場の周りを出た時刻（terminalZone）を使う。乗り場の周りの判定ができない時（乗り場が登録されていない等）は、これまでどおり
+  const selNow=currentSpotSelection;
+  const passThrough=!!(label&&label!=='国際線'&&/^[1-4]号$/.test(selNow||'')&&selNow!==label&&terminalZone());
+  if(passThrough){
+    // 何もしない（待機の起点だけ、上で控えた）
+  }else if(label&&label!=='国際線'){
     // 国内線の乗り場（1〜4号）を出た：出発の「候補」として控える（乗り場へ入り直した場合は、onArrivalで取り消す）
     boardDep.spotTs=departTs;
     // すでにプール本体の円の外にいる（乗り場の中にいるまま、先にプール本体の円を出ていた）時は、確かめを待つプール本体の退場が、もう来ない。
@@ -7786,9 +7928,14 @@ function handleBoardAreaDeparture(cp){
     // 退場が確定した時に、その候補の時刻で確定させる
     const poolCp=checkpoints.find(c=>c.spots&&c.spots.length>0);
     if(poolCp&&!cpInside[poolCp.id]&&!isInDomesticStandArea()){
-      boardDep.endTs=departTs;
+      // 乗り場の周りを出た時刻（confirmZoneExit）が、すでに確定していて、それの方が早い時は、そちらを使う
+      // （乗り場を出たと分かったのが、GPSの精度が悪くて遅れた時。実際に乗り場を出たのは、乗り場の周りを出るより前のため）
+      const byZone=boardDep.endBy==='zone'&&boardDep.endTs>0&&boardDep.endTs<departTs;
+      const endTs=byZone?boardDep.endTs:departTs;
+      boardDep.endTs=endTs;
+      boardDep.endBy=byZone?'zone':'stand';
       boardDep.spotTs=null;
-      resolvePendingWait(departTs,false);
+      resolvePendingWait(endTs,false,boardDep.endBy);
     }
   }else if(isPool&&isInDomesticStandArea()){
     // 乗り場の中にいるまま、先にプール本体の円を出た：1〜4号乗り場は、プール本体の円より外側まで広がっていることがある。待機の終わりは、乗り場の
@@ -7798,20 +7945,29 @@ function handleBoardAreaDeparture(cp){
     // 羽田プール本体、または国際線第3プール（乗り場そのもの）の退場：出発を確定する。
     // 国内線は、乗り場を出た時刻の候補があればその時刻を使う
     const useSpot=isPool&&boardDep.spotTs&&boardDep.spotTs>(boardDep.startTs||0);
-    const endTs=useSpot?boardDep.spotTs:departTs;
-    boardDep.endTs=endTs;
-    boardDep.spotTs=null;
-    resolvePendingWait(endTs,false);
+    if(isPool&&!useSpot&&!pendingWaitFinalize&&!boardDep.endTs&&terminalZone()){
+      // 乗り場に入って出た記録が無いまま、プール本体の円を出た（実車ボタンも、まだ押していない）：お客様を乗せて出発したのではなく、乗り場へ呼ばれた
+      // 可能性が高い（乗り場がプールの円の外にある時は、ここから乗り場へ向かい、乗り場で待つ）。ここでは待機を終わらせず、乗り場の記録が取れればその時刻、
+      // 取れなければ乗り場の周りを出た時刻（trackTerminalZoneExit）まで待つ。プールの円を出た時刻は、乗り場の周りを出た時刻が分からない時の代わり
+      boardDep.poolExitTs=departTs;
+    }else{
+      const endTs=useSpot?boardDep.spotTs:departTs;
+      boardDep.endTs=endTs;
+      boardDep.endBy=useSpot?'stand':'pool';
+      boardDep.spotTs=null;
+      resolvePendingWait(endTs,false,boardDep.endBy);
+    }
   }
   saveBoardDep();
 }
 // 実車ボタンを乗り場のエリア内で先に押していた場合（pendingWaitFinalize）の、出発確定時の処理。
 // 送り先の記録（boardInfo）・乗り場別の統計・待機履歴を、確定した待機時間にそろえ、
 // チャットの出発通知は確定した出発時刻で送る。noChatがtrueの時は、通知を送らない
-function resolvePendingWait(endTs,noChat){
+function resolvePendingWait(endTs,noChat,endBy){
   const p=pendingWaitFinalize;
   if(!p)return;
   pendingWaitFinalize=null;
+  patchPressLogEnd(endTs,endBy);
   let mins=0;
   if(p.startTs&&endTs>p.startTs){
     mins=Math.round((endTs-p.startTs)/60000);
@@ -7837,8 +7993,8 @@ function resolvePendingWait(endTs,noChat){
 function flushPendingWait(){
   const p=pendingWaitFinalize;
   if(!p)return;
-  if(boardDep&&boardDep.spotTs&&boardDep.spotTs>(p.startTs||0))resolvePendingWait(boardDep.spotTs,true);
-  else{pendingWaitFinalize=null;saveAppState();}
+  if(boardDep&&boardDep.spotTs&&boardDep.spotTs>(p.startTs||0))resolvePendingWait(boardDep.spotTs,true,'stand');
+  else{pendingWaitFinalize=null;patchPressLogEnd(null,'press');saveAppState();}
 }
 
 function onDeparture(cp){
